@@ -295,6 +295,29 @@ func TestUnknownAgentsRefused(t *testing.T) {
 	}
 }
 
+// TestNothingSentToUnknownPeer: a message does not leave for an agent that the
+// registry does not list as active, also when the operator set its address.
+func TestNothingSentToUnknownPeer(t *testing.T) {
+	for name, l := range map[string]listing{
+		"inactive":         {signer: testSigner(t, "bob"), inactive: true},
+		"on another chain": {signer: testSigner(t, "bob"), chain: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			from, to := w.pair(t)
+			var box inbox
+			from.SetRemoteEndpoint(serve(t, to, box.handle, nil))
+			w.register(bob, l)
+			if err := from.SendMessage(context.Background(), text("x")); !stderrors.Is(err, core.ErrAuthentication) {
+				t.Errorf("error %v", err)
+			}
+			if n := len(box.messages()); n != 0 {
+				t.Errorf("%d messages arrived", n)
+			}
+		})
+	}
+}
+
 func TestPeerThatSaysNo(t *testing.T) {
 	w := newWorld(t)
 	var logged bytes.Buffer

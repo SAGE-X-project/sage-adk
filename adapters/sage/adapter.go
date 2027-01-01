@@ -200,11 +200,17 @@ func (a *Adapter) Request(ctx context.Context, msg *types.Message) (*types.Messa
 	if peer.IsZero() {
 		return nil, errors.ErrConfigurationError.WithMessage("no remote agent is set")
 	}
+	// The answer can only be verified for an active agent of the registry, so
+	// nothing is sent to another one.
+	agent, err := did.ResolveAgent(ctx, a.agent.Resolver, peer, did.Policy{Clock: a.agent.Clock, Settings: a.agent.Settings})
+	if err != nil {
+		return nil, notSent(err)
+	}
 	client := a.operator
 	if endpoint == "" {
 		client = a.registry
-		if endpoint, err = a.registeredEndpoint(ctx, peer); err != nil {
-			return nil, err
+		if endpoint = agent.Profile().Endpoint; endpoint == "" {
+			return nil, errors.ErrConfigurationError.WithMessage("the registry has no endpoint for the remote agent")
 		}
 	}
 	answer, err := client.Send(ctx, endpoint, envelope(msg, peer, payload))
@@ -212,18 +218,6 @@ func (a *Adapter) Request(ctx context.Context, msg *types.Message) (*types.Messa
 		return nil, notSent(err)
 	}
 	return openReply(answer)
-}
-
-func (a *Adapter) registeredEndpoint(ctx context.Context, peer did.DID) (string, error) {
-	agent, err := did.ResolveAgent(ctx, a.agent.Resolver, peer, did.Policy{Clock: a.agent.Clock, Settings: a.agent.Settings})
-	if err != nil {
-		return "", notSent(err)
-	}
-	endpoint := agent.Profile().Endpoint
-	if endpoint == "" {
-		return "", errors.ErrConfigurationError.WithMessage("the registry has no endpoint for the remote agent")
-	}
-	return endpoint, nil
 }
 
 // ReceiveMessage is not implemented: messages come in through a NetworkServer,
