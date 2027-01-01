@@ -19,7 +19,6 @@ package sage
 
 import (
 	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"time"
@@ -28,20 +27,15 @@ import (
 
 	"github.com/sage-x-project/sage-adk/pkg/errors"
 	"github.com/sage-x-project/sage-adk/pkg/types"
-	"github.com/sage-x-project/sage/pkg/agent/core/rfc9421"
 )
 
-// SigningManager implements the legacy ADK envelope and core message helpers.
-// These helpers do not establish SAGE 0.10.0 or RFC 9421 HTTP conformance.
-type SigningManager struct {
-	verifier *rfc9421.Verifier
-}
+// SigningManager implements the legacy ADK envelope.
+// It does not establish SAGE or RFC 9421 HTTP conformance.
+type SigningManager struct{}
 
 // NewSigningManager creates a new signing manager.
 func NewSigningManager() *SigningManager {
-	return &SigningManager{
-		verifier: rfc9421.NewVerifier(),
-	}
+	return &SigningManager{}
 }
 
 // SignMessage signs the legacy ADK JSON/BLAKE3 envelope with Ed25519.
@@ -243,92 +237,4 @@ func (nc *NonceCache) cleanup() {
 	if oldestNonce != "" {
 		delete(nc.nonces, oldestNonce)
 	}
-}
-
-// SignMessageRFC9421 signs the legacy core message format.
-// Its historical name does not imply HTTP signature conformance.
-func (sm *SigningManager) SignMessageRFC9421(
-	agentDID string,
-	messageID string,
-	body []byte,
-	headers map[string]string,
-	privateKey ed25519.PrivateKey,
-	keyID string,
-) (*rfc9421.Message, error) {
-	if privateKey == nil {
-		return nil, errors.ErrInvalidInput.WithMessage("private key is nil")
-	}
-
-	if agentDID == "" {
-		return nil, errors.ErrInvalidInput.WithMessage("agent DID is empty")
-	}
-
-	if messageID == "" {
-		return nil, errors.ErrInvalidInput.WithMessage("message ID is empty")
-	}
-
-	// Build RFC 9421 message
-	builder := rfc9421.NewMessageBuilder().
-		WithAgentDID(agentDID).
-		WithMessageID(messageID).
-		WithTimestamp(time.Now()).
-		WithNonce(generateNonce()).
-		WithBody(body).
-		WithAlgorithm(rfc9421.AlgorithmEdDSA).
-		WithKeyID(keyID).
-		WithSignedFields("agent_did", "message_id", "timestamp", "nonce", "body")
-
-	// Add headers
-	for k, v := range headers {
-		builder.AddHeader(k, v)
-	}
-
-	message := builder.Build()
-
-	// Create signature base
-	signatureBase := sm.verifier.ConstructSignatureBase(message)
-
-	// Sign with Ed25519 directly (no hashing - verifier expects raw signature base)
-	signature := ed25519.Sign(privateKey, []byte(signatureBase))
-	message.Signature = signature
-
-	return message, nil
-}
-
-// VerifyMessageRFC9421 verifies the legacy core message format.
-func (sm *SigningManager) VerifyMessageRFC9421(
-	message *rfc9421.Message,
-	publicKey ed25519.PublicKey,
-	opts *rfc9421.VerificationOptions,
-) error {
-	if message == nil {
-		return errors.ErrInvalidInput.WithMessage("message is nil")
-	}
-
-	if publicKey == nil {
-		return errors.ErrInvalidInput.WithMessage("public key is nil")
-	}
-
-	if opts == nil {
-		opts = rfc9421.DefaultVerificationOptions()
-	}
-
-	// Use RFC 9421 verifier
-	if err := sm.verifier.VerifySignature(publicKey, message, opts); err != nil {
-		return errors.ErrSignatureInvalid.
-			WithMessage("RFC 9421 signature verification failed").
-			WithDetail("error", err.Error())
-	}
-
-	return nil
-}
-
-// generateNonce returns 16 random bytes as unpadded base64url. The previous
-// timestamp conversion through rune produced almost always the same value.
-func generateNonce() string {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic("sage: crypto/rand unavailable: " + err.Error())
-	}
-	return base64.RawURLEncoding.EncodeToString(b[:])
 }

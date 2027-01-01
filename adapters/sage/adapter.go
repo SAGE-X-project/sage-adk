@@ -30,12 +30,10 @@ import (
 	"github.com/sage-x-project/sage-adk/core/protocol"
 	"github.com/sage-x-project/sage-adk/pkg/errors"
 	"github.com/sage-x-project/sage-adk/pkg/types"
-	"github.com/sage-x-project/sage/pkg/agent/core"
 )
 
 // Adapter implements the ProtocolAdapter interface for SAGE protocol.
 type Adapter struct {
-	core           *core.Core
 	config         *config.SAGEConfig
 	agentDID       string
 	signingManager *SigningManager
@@ -62,10 +60,7 @@ func NewAdapter(cfg *config.SAGEConfig) (*Adapter, error) {
 		return nil, errors.ErrConfigurationError.WithDetail("field", "Network")
 	}
 
-	// Initialize SAGE core
-	sageCore := core.New()
-
-	// Initialize signing manager for RFC 9421
+	// Initialize signing manager
 	signingManager := NewSigningManager()
 
 	// Initialize nonce cache for replay protection (10000 max nonces)
@@ -99,7 +94,6 @@ func NewAdapter(cfg *config.SAGEConfig) (*Adapter, error) {
 	networkClient := NewNetworkClient(nil)
 
 	return &Adapter{
-		core:           sageCore,
 		config:         cfg,
 		agentDID:       cfg.DID,
 		signingManager: signingManager,
