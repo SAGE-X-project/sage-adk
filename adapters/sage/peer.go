@@ -30,6 +30,7 @@ import (
 	"github.com/sage-x-project/sage/core/fetch"
 	"github.com/sage-x-project/sage/core/httpwire"
 	"github.com/sage-x-project/sage/core/obs"
+	"github.com/sage-x-project/sage/core/wire"
 
 	"github.com/sage-x-project/sage-adk/pkg/errors"
 	"github.com/sage-x-project/sage-adk/pkg/types"
@@ -118,9 +119,10 @@ func (p *Peer) SendMessage(ctx context.Context, msg *types.Message) error {
 // reply, or nil if it accepted the message without one. The security metadata of
 // msg are not sent, because the signature is made over the whole message.
 //
-// Nothing is sent when the registry does not list the remote agent
+// Nothing is sent when the message is not valid or too large
+// (errors.ErrInvalidInput), or when the registry does not list the remote agent
 // (errors.ErrDIDNotFound), lists it as inactive (errors.ErrAgentInactive), or
-// cannot be read; the text of the error then says so. After other errors it is
+// cannot be read. The text of the error then says so. After other errors it is
 // not known whether the message arrived. A second call signs a new message, so it
 // can make the remote handler run twice; a handler that must not do that compares
 // the MessageID. An error is core.ErrAuthentication when the registry or the
@@ -151,6 +153,10 @@ func (p *Peer) Request(ctx context.Context, msg *types.Message) (*types.Message,
 	switch {
 	case stderrors.Is(err, core.ErrAuthentication):
 		return nil, errors.ErrSignatureInvalid.WithMessage("no signed answer of the remote agent, as when it refuses a message").Wrap(explain(err))
+	case stderrors.Is(err, wire.ErrMessage):
+		return nil, errors.ErrInvalidInput.WithMessage("nothing was sent").Wrap(err)
+	case stderrors.Is(err, fetch.ErrURL), stderrors.Is(err, fetch.ErrAddress):
+		return nil, errors.ErrConfigurationError.WithMessage("nothing was sent to the endpoint of the remote agent").Wrap(err)
 	case err != nil:
 		return nil, errors.ErrOperationFailed.WithMessage("no answer of the remote agent").Wrap(err)
 	}

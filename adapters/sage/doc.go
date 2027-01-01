@@ -70,8 +70,9 @@
 //     received them before. Several processes of one agent, or several adapters
 //     in one process, need NewAdapterFor with a replay store that they share.
 //   - Signatures hide nothing. TLS is required, except to a loopback address.
-//   - A message or a reply is at most 1 MiB as JSON in its envelope. A
-//     MessageID, ContextID or TaskID is at most 128 printable ASCII characters.
+//   - An HTTP body is at most 1 MiB and has the message in base64, so a message or
+//     a reply is a little less than 768 KiB of JSON. A MessageID, ContextID or
+//     TaskID is at most 128 printable ASCII characters.
 //   - 1000 messages of one agent within six minutes, unless
 //     config.SAGEConfig.MaxMessagesPerPeer says more.
 //   - Messages of agents that were not seen before wait in line for the registry

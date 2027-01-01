@@ -112,7 +112,7 @@ err = server.StartTLS("cert.pem", "key.pem")
 ### 그 밖에
 
 - **서명은 내용을 숨기지 않는다.** SAGE 는 이 버전에서 메시지를 암호화하지 않는다. 비밀은 TLS 가 지키므로, 루프백이 아니면 TLS 가 필요하다. TLS 를 끝내는 프록시는 내용을 읽을 수 있다.
-- **크기에 한도가 있다.** 봉투에 담은 JSON 은 1 MiB 까지다. `MessageID`, `ContextID`, `TaskID` 는 ASCII 로 128자까지다.
+- **크기에 한도가 있다.** HTTP 본문이 1 MiB 까지이고 메시지는 그 안에 base64 로 들어가므로, 메시지의 JSON 은 768 KiB 에 조금 못 미치는 크기까지 보낼 수 있다. `MessageID`, `ContextID`, `TaskID` 는 ASCII 로 128자까지다.
 - **스트리밍은 아직 없다.**
 
 ## 테스트

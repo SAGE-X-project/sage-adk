@@ -198,7 +198,7 @@ func TestRegistryEndpoint(t *testing.T) {
 	var box inbox
 	origin := serve(t, to, box.handle, nil)
 	w.register(bob, listing{signer: testSigner(t, "bob"), endpoint: origin})
-	if err := peer(t, from, bob, "").SendMessage(context.Background(), text("x")); !stderrors.Is(err, fetch.ErrAddress) && !stderrors.Is(err, fetch.ErrURL) {
+	if err := peer(t, from, bob, "").SendMessage(context.Background(), text("x")); !stderrors.Is(err, fetch.ErrAddress) && !stderrors.Is(err, fetch.ErrURL) || !stderrors.Is(err, errors.ErrConfigurationError) {
 		t.Errorf("error %v", err)
 	}
 	if n := len(box.messages()); n != 0 {

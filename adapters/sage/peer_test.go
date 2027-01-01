@@ -174,6 +174,32 @@ func TestPeerErrors(t *testing.T) {
 	})
 }
 
+// TestPeerLimits: what does not fit into an envelope is not sent, and the error
+// says so.
+func TestPeerLimits(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.pair(t)
+	var box inbox
+	toBob := peer(t, from, bob, serve(t, to, box.handle, nil))
+	id := func(s string) *types.Message { m := text("x"); m.MessageID = s; return m }
+	size := func(n int) *types.Message { return text(strings.Repeat("x", n)) }
+	for name, m := range map[string]*types.Message{"ID of 128": id(strings.Repeat("i", 128)), "760 KiB": size(760 << 10)} {
+		if err := toBob.SendMessage(context.Background(), m); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, m := range map[string]*types.Message{
+		"ID of 129": id(strings.Repeat("i", 129)), "ID that is not ASCII": id("메시지"), "768 KiB": size(768 << 10),
+	} {
+		if err := toBob.SendMessage(context.Background(), m); !stderrors.Is(err, errors.ErrInvalidInput) || !strings.Contains(err.Error(), "nothing was sent") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if n := len(box.messages()); n != 2 {
+		t.Errorf("%d messages", n)
+	}
+}
+
 // TestPeerTimeout: the sender waits as long as its options say, which is longer
 // than a server gives its handler by default.
 func TestPeerTimeout(t *testing.T) {
