@@ -183,7 +183,7 @@ func (f *FilePart) MarshalJSON() ([]byte, error) {
 // UnmarshalJSON implements custom JSON unmarshaling for FilePart.
 func (f *FilePart) UnmarshalJSON(data []byte) error {
 	type Alias FilePart
-	temp := &struct {
+	temp := struct {
 		File json.RawMessage `json:"file"`
 		*Alias
 	}{
@@ -288,6 +288,9 @@ func (m *Message) Validate() error {
 
 	// Validate each part
 	for i, part := range m.Parts {
+		if part == nil {
+			return fmt.Errorf("part %d is missing", i)
+		}
 		if err := part.Validate(); err != nil {
 			return fmt.Errorf("part %d validation failed: %w", i, err)
 		}
@@ -316,7 +319,7 @@ func (m *Message) MarshalJSON() ([]byte, error) {
 // UnmarshalJSON implements custom JSON unmarshaling for Message.
 func (m *Message) UnmarshalJSON(data []byte) error {
 	type Alias Message
-	temp := &struct {
+	temp := struct {
 		Parts []json.RawMessage `json:"parts"`
 		*Alias
 	}{

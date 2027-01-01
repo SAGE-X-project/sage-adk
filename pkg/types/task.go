@@ -124,6 +124,9 @@ func (a *Artifact) Validate() error {
 
 	// Validate each part
 	for i, part := range a.Parts {
+		if part == nil {
+			return fmt.Errorf("part %d is missing", i)
+		}
 		if err := part.Validate(); err != nil {
 			return fmt.Errorf("part %d validation failed: %w", i, err)
 		}
@@ -135,7 +138,7 @@ func (a *Artifact) Validate() error {
 // UnmarshalJSON implements custom JSON unmarshaling for Artifact.
 func (a *Artifact) UnmarshalJSON(data []byte) error {
 	type Alias Artifact
-	temp := &struct {
+	temp := struct {
 		Parts []json.RawMessage `json:"parts"`
 		*Alias
 	}{
