@@ -184,12 +184,17 @@ func (a *Adapter) ReceiveMessage(ctx context.Context) (*types.Message, error) {
 	return nil, errors.ErrNotImplemented.WithMessage("SAGE messages are received by a NetworkServer")
 }
 
-// Verify refuses every message. A SAGE signature covers the envelope and the
-// HTTP request around a message, and a NetworkServer checks both before its
-// handler gets the message. What is in a types.Message alone proves nothing,
-// also when it has the signature of an earlier version.
+// Verify returns nil for the message that a server of this adapter has just
+// handed to its handler, with the context of that call, and refuses every other
+// one. A SAGE signature covers the envelope and the HTTP request around a
+// message, and the server has checked both. What is in a types.Message alone
+// proves nothing, also when it has the signature of an earlier version.
 func (a *Adapter) Verify(ctx context.Context, msg *types.Message) error {
-	return errors.ErrSignatureInvalid.WithMessage("a message without its SAGE envelope cannot be verified")
+	d, ok := ctx.Value(deliveredKey{}).(delivered)
+	if !ok || d.by != a || d.msg != msg || msg.Security == nil || msg.Security.AgentDID != d.signer {
+		return errors.ErrSignatureInvalid.WithMessage("a message without its SAGE envelope cannot be verified")
+	}
+	return nil
 }
 
 // SupportsStreaming returns false as SAGE streaming is not implemented.

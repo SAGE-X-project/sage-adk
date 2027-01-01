@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 
+	"github.com/sage-x-project/sage-adk/core/protocol"
 	"github.com/sage-x-project/sage-adk/pkg/types"
 	pb "github.com/sage-x-project/sage-adk/proto/pb"
 	grpcserver "github.com/sage-x-project/sage-adk/server/grpc"
@@ -27,6 +28,7 @@ type GRPCClient struct {
 
 // NewGRPCClient creates a legacy plaintext gRPC client.
 // WithTimeout and WithRetry apply; HTTP-specific options have no gRPC effect.
+// With WithProtocol(protocol.ProtocolSAGE) it sends nothing.
 // This transport is not the protected SAGE 0.10.0 binding.
 func NewGRPCClient(target string, opts ...Option) (*GRPCClient, error) {
 	config := &Client{timeout: 30 * time.Second, maxRetries: 3, initialDelay: 100 * time.Millisecond, maxDelay: 5 * time.Second}
@@ -61,8 +63,13 @@ func NewGRPCClient(target string, opts ...Option) (*GRPCClient, error) {
 	}, nil
 }
 
-// SendMessage sends a message via gRPC
+// SendMessage sends a message via gRPC. It returns errors.ErrNotImplemented for
+// SAGE messages.
 func (c *GRPCClient) SendMessage(ctx context.Context, message *types.Message) (*types.Message, error) {
+	if err := refuseSAGE(c.config.protocol, message); err != nil {
+		return nil, err
+	}
+
 	// Apply timeout
 	if c.config.timeout > 0 {
 		var cancel context.CancelFunc
@@ -107,6 +114,7 @@ func (c *GRPCClient) SendMessageStream(ctx context.Context) (MessageStream, erro
 
 	return &grpcMessageStream{
 		stream: stream,
+		mode:   c.config.protocol,
 	}, nil
 }
 
@@ -161,9 +169,13 @@ func (c *GRPCClient) executeWithRetry(ctx context.Context, fn func() error) erro
 // grpcMessageStream implements MessageStream for gRPC
 type grpcMessageStream struct {
 	stream pb.AgentService_StreamMessagesClient
+	mode   protocol.ProtocolMode
 }
 
 func (s *grpcMessageStream) Send(msg *types.Message) error {
+	if err := refuseSAGE(s.mode, msg); err != nil {
+		return err
+	}
 	pbMsg, err := grpcserver.MessageToProto(msg)
 	if err != nil {
 		return fmt.Errorf("failed to convert message: %w", err)

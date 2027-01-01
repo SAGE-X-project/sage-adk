@@ -47,6 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking**: a setting in the `sage` section of a configuration file that
   `SAGEConfig` does not have is an error, and so is `cache_enabled: false` for the
   SAGE adapter
+- **Breaking**: the clients in `client` return `ErrNotImplemented` for SAGE, in the
+  SAGE mode and for a message with SAGE metadata. They cannot sign.
+- **Breaking**: `message.Router` gives a message that names its signer to the handler
+  only after the SAGE adapter has verified it
 - **Breaking**: `Adapter.Peer` returns the handle that sends to one other agent.
   `Adapter.SendMessage` alone has no recipient and returns an error.
 

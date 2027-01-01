@@ -56,6 +56,8 @@ server, err := sage.NewNetworkServer(adapter, sage.ServerConfig{
 err = server.StartTLS("cert.pem", "key.pem")
 ```
 
+`message.Router` 를 쓰는 프로그램은 어댑터를 라우터에 등록하고 `router.Route` 를 핸들러로 넘긴다. 라우터는 서명한 에이전트를 내세우는 메시지를 `Adapter.Verify` 로 확인한 뒤에만 핸들러에 넘긴다. `Verify` 는 이 서버가 방금 검증해서 넘긴 메시지만 통과시킨다.
+
 `examples/sage-enabled-agent` 에 두 프로세스가 메시지를 주고받는 예제가 있다.
 
 ## 설정

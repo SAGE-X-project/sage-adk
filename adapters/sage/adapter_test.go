@@ -37,6 +37,7 @@ import (
 	"github.com/sage-x-project/sage/core/secret"
 	"github.com/sage-x-project/sage/core/wire"
 
+	"github.com/sage-x-project/sage-adk/core/message"
 	"github.com/sage-x-project/sage-adk/core/protocol"
 	"github.com/sage-x-project/sage-adk/pkg/errors"
 	"github.com/sage-x-project/sage-adk/pkg/types"
@@ -344,6 +345,63 @@ func TestNothingToVerifyInAMessage(t *testing.T) {
 	for name, m := range map[string]*types.Message{"nil": nil, "plain": text("x"), "delivered": box.messages()[0]} {
 		if err := to.Verify(context.Background(), m); !stderrors.Is(err, errors.ErrSignatureInvalid) {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// TestRouterAsHandler: a router takes the messages of a server, because the
+// adapter vouches for the one that it delivers, where it delivers it, and for no
+// other.
+func TestRouterAsHandler(t *testing.T) {
+	for _, mode := range []protocol.ProtocolMode{protocol.ProtocolAuto, protocol.ProtocolSAGE} {
+		w := newWorld(t)
+		from, to := w.pair(t)
+		r := message.NewRouter(mode)
+		if err := r.RegisterAdapter(to); err != nil {
+			t.Fatal(err)
+		}
+		r.SetHandler(func(ctx context.Context, m *types.Message) (*types.Message, error) {
+			if err := to.Verify(ctx, m); err != nil {
+				t.Errorf("the delivered message: %v", err)
+			}
+			copied, renamed := *m, *m
+			for name, c := range map[string]struct {
+				ctx context.Context
+				by  *Adapter
+				msg *types.Message
+			}{
+				"no message":             {ctx, to, nil},
+				"another message":        {ctx, to, text("x")},
+				"a copy":                 {ctx, to, &copied},
+				"outside of the handler": {context.Background(), to, m},
+				"another adapter":        {ctx, from, m},
+			} {
+				if err := c.by.Verify(c.ctx, c.msg); !stderrors.Is(err, errors.ErrSignatureInvalid) {
+					t.Errorf("%s: %v", name, err)
+				}
+			}
+			m.Security = &types.SecurityMetadata{Mode: types.ProtocolModeSAGE, AgentDID: carol}
+			if err := to.Verify(ctx, m); !stderrors.Is(err, errors.ErrSignatureInvalid) {
+				t.Errorf("with another signer: %v", err)
+			}
+			m.Security = nil
+			if err := to.Verify(ctx, m); !stderrors.Is(err, errors.ErrSignatureInvalid) {
+				t.Errorf("without a signer: %v", err)
+			}
+			*m = renamed
+			return text("re: " + textOf(t, m)), nil
+		})
+		reply, err := peer(t, from, bob, serve(t, to, r.Route, nil)).Request(context.Background(), text("x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := textOf(t, reply); got != "re: x" {
+			t.Errorf("reply %q", got)
+		}
+		forged := text("x")
+		forged.Security = &types.SecurityMetadata{Mode: types.ProtocolModeSAGE, AgentDID: bob}
+		if _, err := r.Route(context.Background(), forged); !stderrors.Is(err, errors.ErrSignatureInvalid) {
+			t.Errorf("a message that nobody verified: %v", err)
 		}
 	}
 }

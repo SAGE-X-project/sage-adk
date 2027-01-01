@@ -62,7 +62,8 @@ const (
 // Security of the message has no Signature and no Nonce, so the message does not
 // pass types.Message.Validate. They are in the envelope, which the server has
 // verified, and a field that looks like a signature would only invite a second
-// check that proves nothing.
+// check that proves nothing. Adapter.Verify takes the message, with the context
+// of the handler, so the Route of a message.Router can be a handler.
 type MessageHandlerFunc func(ctx context.Context, msg *types.Message) (*types.Message, error)
 
 // ServerConfig says where a NetworkServer listens.

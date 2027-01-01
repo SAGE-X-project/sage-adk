@@ -97,11 +97,26 @@ func NewClient(baseURL string, opts ...Option) (*Client, error) {
 	return client, nil
 }
 
+// refuseSAGE returns errors.ErrNotImplemented when msg would have to be signed.
+// The clients of this package send plain messages and have no signing key, and a
+// message of SAGE must not leave without its signature.
+func refuseSAGE(mode protocol.ProtocolMode, msg *types.Message) error {
+	if mode == protocol.ProtocolSAGE || msg != nil && msg.Security != nil && msg.Security.Mode == types.ProtocolModeSAGE {
+		return errors.ErrNotImplemented.WithMessage("this client does not sign messages: send SAGE messages with a sage.Peer of adapters/sage")
+	}
+	return nil
+}
+
 // SendMessage sends a message to the agent and returns the response.
 // It uses the configured protocol mode and automatically retries on failure.
+// It does not send SAGE messages and returns errors.ErrNotImplemented for them.
 func (c *Client) SendMessage(ctx context.Context, msg *types.Message) (*types.Message, error) {
 	if msg == nil {
 		return nil, errors.ErrInvalidInput.WithMessage("message cannot be nil")
+	}
+
+	if err := refuseSAGE(c.protocol, msg); err != nil {
+		return nil, err
 	}
 
 	// Validate message

@@ -104,6 +104,10 @@ func (r *Router) SetHandler(handler middleware.Handler) {
 
 // Route routes a message through the middleware chain to the handler.
 // It automatically selects the appropriate protocol adapter based on the mode.
+//
+// In the SAGE mode, and in the other modes for a message that says which agent
+// signed it, the SAGE adapter has to verify the message first. Route returns an
+// error for one that it does not verify, and when there is no SAGE adapter.
 func (r *Router) Route(ctx context.Context, msg *types.Message) (*types.Message, error) {
 	r.mu.RLock()
 	handler := r.handler
@@ -125,11 +129,33 @@ func (r *Router) Route(ctx context.Context, msg *types.Message) (*types.Message,
 		return nil, err
 	}
 
+	if mode == protocol.ProtocolSAGE || claimsSigner(msg) {
+		if err := r.verifySAGE(ctx, msg); err != nil {
+			return nil, err
+		}
+	}
+
 	// Add adapter to context for middleware/handler access
 	ctx = context.WithValue(ctx, adapterContextKey, adapter)
 
 	// Execute through middleware chain
 	return chain.Execute(ctx, msg, handler)
+}
+
+// claimsSigner reports whether a handler could take msg for a signed message.
+// Security metadata are a part of the message, so its sender can write anything
+// into them.
+func claimsSigner(msg *types.Message) bool {
+	s := msg.Security
+	return s != nil && (s.Mode == types.ProtocolModeSAGE || s.AgentDID != "" || s.Signature != nil)
+}
+
+func (r *Router) verifySAGE(ctx context.Context, msg *types.Message) error {
+	adapter, err := r.GetAdapter("sage")
+	if err != nil {
+		return errors.ErrSignatureInvalid.WithMessage("no SAGE adapter to verify the signer of the message").Wrap(err)
+	}
+	return adapter.Verify(ctx, msg)
 }
 
 // Send sends a message using the appropriate protocol adapter.
@@ -162,7 +188,8 @@ func (r *Router) Receive(ctx context.Context, adapterName string) (*types.Messag
 	return adapter.ReceiveMessage(ctx)
 }
 
-// Verify verifies a message using the appropriate protocol adapter.
+// Verify verifies a message using the appropriate protocol adapter. For a message
+// that says which agent signed it, that is always the SAGE adapter.
 func (r *Router) Verify(ctx context.Context, msg *types.Message) error {
 	r.mu.RLock()
 	mode := r.mode
@@ -170,6 +197,10 @@ func (r *Router) Verify(ctx context.Context, msg *types.Message) error {
 
 	if msg == nil {
 		return errors.ErrInvalidInput.WithMessage("message is nil")
+	}
+
+	if claimsSigner(msg) {
+		return r.verifySAGE(ctx, msg)
 	}
 
 	// Select protocol adapter

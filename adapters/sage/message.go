@@ -116,6 +116,16 @@ func openReply(answer wire.VerifiedResponse) (*types.Message, error) {
 	return reply, nil
 }
 
+// delivered is in the context of a handler and says which message a server of by
+// has verified for it, and which agent signed that.
+type delivered struct {
+	by     *Adapter
+	msg    *types.Message
+	signer string
+}
+
+type deliveredKey struct{}
+
 // deliver hands the verified messages to h, which gets timeout for each. The peer
 // learns whether h took the message, and nothing of an error. The log does not
 // get the error either, since it can quote the message; h logs what the host
@@ -129,6 +139,7 @@ func (a *Adapter) deliver(h MessageHandlerFunc, timeout time.Duration) wire.Hand
 		}
 		handling, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
+		handling = context.WithValue(handling, deliveredKey{}, delivered{by: a, msg: msg, signer: msg.Security.AgentDID})
 		reply, where, err := call(handling, h, msg)
 		switch {
 		case stderrors.Is(err, errPanic):
