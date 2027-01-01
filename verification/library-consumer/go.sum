@@ -218,6 +218,12 @@ github.com/sage-x-project/did-go/advanced/sage v0.0.0-20261018163844-6cd2c9c6cbe
 github.com/sage-x-project/did-go/advanced/sage v0.0.0-20261018163844-6cd2c9c6cbe8/go.mod h1:gkcVUjeYqhRIRSD8YRErTbHy8lQ85ghzay/cs3hA7d8=
 github.com/sage-x-project/sage v1.5.3-0.20270101003956-3a65bad378c6 h1:15LHQsqdoRvln1WHc0pHSAH2EdO48K9jac0aLwV0rtI=
 github.com/sage-x-project/sage v1.5.3-0.20270101003956-3a65bad378c6/go.mod h1:43a+LXlgkgYKYQaPdqthhlwRAsJxbgI5en0FgybAYgc=
+github.com/sage-x-project/sage/adapters/keystore/file v0.0.0-20270101003956-3a65bad378c6 h1:RJx6B2sqTOiSaNd/y+/xfUS1/RrbY6lA+3FYza/h6Ug=
+github.com/sage-x-project/sage/adapters/keystore/file v0.0.0-20270101003956-3a65bad378c6/go.mod h1:EzlSUpVebT+h8OZ1/A0/LbySjNLD4JgQwsqxAZLWfhQ=
+github.com/sage-x-project/sage/adapters/registry/ethereum v0.0.0-20270101003956-3a65bad378c6 h1:d4qnkuhlHJAcJoeHwJMz3X33SPlVg3CqYeB7s6X4gDM=
+github.com/sage-x-project/sage/adapters/registry/ethereum v0.0.0-20270101003956-3a65bad378c6/go.mod h1:ARmLnIUHuP7RCp0vrZEmz7GDXHGEOydC/8x5xKIlOZM=
+github.com/sage-x-project/sage/core v0.0.0-20270101003956-3a65bad378c6 h1:4oCkYnDh4KSKJ8G8N2C4LJvwJpOu8JIOnD9Vos+YAOc=
+github.com/sage-x-project/sage/core v0.0.0-20270101003956-3a65bad378c6/go.mod h1:28ZNDtLBmJEfYNLfyDLcIG89MDfLhtxroL/plQ/cJPo=
 github.com/sashabaranov/go-openai v1.41.2 h1:vfPRBZNMpnqu8ELsclWcAvF19lDNgh1t6TVfFFOPiSM=
 github.com/sashabaranov/go-openai v1.41.2/go.mod h1:lj5b/K+zjTSFxVLijLSTDZuP7adOgerWeFyZLUhAKRg=
 github.com/segmentio/asm v1.2.0 h1:9BQrFxC+YOHJlTlHGkTrFWf59nbL3XnCoFLTwDCI7ys=

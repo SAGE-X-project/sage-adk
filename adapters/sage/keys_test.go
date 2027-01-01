@@ -19,385 +19,146 @@ package sage
 
 import (
 	"crypto/ed25519"
-	"errors"
+	stderrors "errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
-	"github.com/sage-x-project/sage/pkg/agent/crypto"
+	"github.com/sage-x-project/sage/adapters/keystore/file"
+	"github.com/sage-x-project/sage/core/crypto"
+	"github.com/sage-x-project/sage/core/secret"
 )
 
-func TestKeyManager_Generate(t *testing.T) {
-	km := NewKeyManager()
-
-	keyPair, err := km.Generate()
+func TestKeyManager(t *testing.T) {
+	dir := keyDir(t)
+	pass := secret.From([]byte("correct horse"))
+	km, err := NewKeyManager(dir)
 	if err != nil {
-		t.Fatalf("Generate() failed: %v", err)
+		t.Fatal(err)
+	}
+	public, err := km.Generate(alice, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if public.Alg() != crypto.AlgEd25519 || len(public.Bytes()) != ed25519.PublicKeySize {
+		t.Errorf("key %v of %d bytes", public.Alg(), len(public.Bytes()))
+	}
+	if _, err := km.Generate(alice, pass); !stderrors.Is(err, file.ErrExists) {
+		t.Errorf("a key was replaced: %v", err)
 	}
 
-	if keyPair == nil {
-		t.Fatal("Generate() returned nil key pair")
+	// Another manager on the same directory finds the key, under any spelling
+	// of the DID.
+	again, err := NewKeyManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := again.Signer("did:sage:eth:alice", pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(signer.Public().Bytes()) != string(public.Bytes()) {
+		t.Error("another key came back")
+	}
+	if _, err := again.Signer(alice, secret.From([]byte("wrong"))); !stderrors.Is(err, file.ErrDecrypt) {
+		t.Errorf("wrong passphrase: %v", err)
+	}
+	if _, err := again.Signer(bob, pass); !stderrors.Is(err, file.ErrNotFound) {
+		t.Errorf("unknown agent: %v", err)
 	}
 
-	if keyPair.Type() != crypto.KeyTypeEd25519 {
-		t.Errorf("Generated key type = %s, want %s", keyPair.Type(), crypto.KeyTypeEd25519)
+	if err := km.Delete(alice); err != nil {
+		t.Fatal(err)
 	}
-
-	if keyPair.ID() == "" {
-		t.Error("Generated key has empty ID")
+	if _, err := km.Signer(alice, pass); !stderrors.Is(err, file.ErrNotFound) {
+		t.Errorf("deleted key: %v", err)
 	}
 }
 
-func TestKeyManager_GenerateWithType(t *testing.T) {
-	km := NewKeyManager()
-
-	tests := []struct {
-		name    string
-		keyType crypto.KeyType
-		wantErr bool
-	}{
-		{"Ed25519", crypto.KeyTypeEd25519, false},
-		{"Secp256k1", crypto.KeyTypeSecp256k1, false},
-		{"P256", crypto.KeyTypeP256, false},
-		{"X25519", crypto.KeyTypeX25519, false},
-		{"unknown", crypto.KeyType("unknown"), true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			keyPair, err := km.GenerateWithType(tt.keyType)
-
-			if (err != nil) != tt.wantErr {
-				t.Errorf("GenerateWithType() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-
-			if !tt.wantErr {
-				if keyPair.Type() != tt.keyType {
-					t.Errorf("Generated key type = %s, want %s", keyPair.Type(), tt.keyType)
-				}
-			}
-		})
-	}
-}
-
-func TestKeyManager_SaveAndLoad_PEM(t *testing.T) {
-	km := NewKeyManager()
-
-	// Generate a key pair
-	keyPair, err := km.Generate()
+func TestKeyManagerTypes(t *testing.T) {
+	pass := secret.From([]byte("correct horse"))
+	km, err := NewKeyManager(keyDir(t))
 	if err != nil {
-		t.Fatalf("Generate() failed: %v", err)
+		t.Fatal(err)
 	}
-
-	// Save to temporary file
-	tmpDir := t.TempDir()
-	keyPath := filepath.Join(tmpDir, "test_key.pem")
-
-	if err := km.SaveToFile(keyPair, keyPath); err != nil {
-		t.Fatalf("SaveToFile() failed: %v", err)
+	public, err := km.GenerateWithType(alice, file.KeyTypeSecp256k1, pass)
+	if err != nil || public.Alg() != crypto.AlgES256K {
+		t.Errorf("secp256k1: %v, %v", public, err)
 	}
-
-	// Verify file exists and has correct permissions
-	info, err := os.Stat(keyPath)
-	if err != nil {
-		t.Fatalf("Failed to stat key file: %v", err)
-	}
-
-	if info.Mode().Perm() != 0600 {
-		t.Errorf("Key file permissions = %o, want 0600", info.Mode().Perm())
-	}
-
-	// Load the key pair back
-	loadedKeyPair, err := km.LoadFromFile(keyPath)
-	if err != nil {
-		t.Fatalf("LoadFromFile() failed: %v", err)
-	}
-
-	// Verify loaded key matches original
-	if loadedKeyPair.Type() != keyPair.Type() {
-		t.Errorf("Loaded key type = %s, want %s", loadedKeyPair.Type(), keyPair.Type())
-	}
-
-	// Compare public keys
-	if string(loadedKeyPair.PublicKey().(ed25519.PublicKey)) != string(keyPair.PublicKey().(ed25519.PublicKey)) {
-		t.Error("Loaded public key does not match original")
-	}
-}
-
-func TestKeyManager_SaveAndLoad_JWK(t *testing.T) {
-	km := NewKeyManager()
-
-	keyPair, err := km.Generate()
-	if err != nil {
-		t.Fatalf("Generate() failed: %v", err)
-	}
-
-	tmpDir := t.TempDir()
-	keyPath := filepath.Join(tmpDir, "test_key.jwk")
-
-	// Save as JWK
-	if err := km.SaveToFileWithFormat(keyPair, keyPath, crypto.KeyFormatJWK); err != nil {
-		t.Fatalf("SaveToFileWithFormat() failed: %v", err)
-	}
-
-	// Load from JWK
-	loadedKeyPair, err := km.LoadFromFile(keyPath)
-	if err != nil {
-		t.Fatalf("LoadFromFile() failed: %v", err)
-	}
-
-	if loadedKeyPair.Type() != keyPair.Type() {
-		t.Errorf("Loaded key type = %s, want %s", loadedKeyPair.Type(), keyPair.Type())
-	}
-}
-
-func TestKeyManager_LoadFromFile_NotFound(t *testing.T) {
-	km := NewKeyManager()
-
-	_, err := km.LoadFromFile("/nonexistent/path/key.pem")
-	if err == nil {
-		t.Error("LoadFromFile() should fail for nonexistent file")
-	}
-}
-
-func TestKeyManager_LoadFromFile_InvalidFormat(t *testing.T) {
-	km := NewKeyManager()
-
-	tmpDir := t.TempDir()
-	keyPath := filepath.Join(tmpDir, "invalid_key.txt")
-
-	// Write invalid data
-	if err := os.WriteFile(keyPath, []byte("invalid key data"), 0600); err != nil {
-		t.Fatalf("Failed to create test file: %v", err)
-	}
-
-	_, err := km.LoadFromFile(keyPath)
-	if err == nil {
-		t.Error("LoadFromFile() should fail for invalid key format")
-	}
-}
-
-func TestKeyManager_StoreAndLoad(t *testing.T) {
-	km := NewKeyManager()
-
-	// Generate and store a key pair
-	keyPair, err := km.Generate()
-	if err != nil {
-		t.Fatalf("Generate() failed: %v", err)
-	}
-
-	if err := km.Store(keyPair); err != nil {
-		t.Fatalf("Store() failed: %v", err)
-	}
-
-	// Load the key pair by ID
-	loadedKeyPair, err := km.Load(keyPair.ID())
-	if err != nil {
-		t.Fatalf("Load() failed: %v", err)
-	}
-
-	if loadedKeyPair.ID() != keyPair.ID() {
-		t.Errorf("Loaded key ID = %s, want %s", loadedKeyPair.ID(), keyPair.ID())
-	}
-}
-
-func TestKeyManager_List(t *testing.T) {
-	km := NewKeyManager()
-
-	// Initially should be empty
-	ids, err := km.List()
-	if err != nil {
-		t.Fatalf("List() failed: %v", err)
-	}
-
-	initialCount := len(ids)
-
-	// Store a key pair
-	keyPair, err := km.Generate()
-	if err != nil {
-		t.Fatalf("Generate() failed: %v", err)
-	}
-
-	if err := km.Store(keyPair); err != nil {
-		t.Fatalf("Store() failed: %v", err)
-	}
-
-	// List should now include the new key
-	ids, err = km.List()
-	if err != nil {
-		t.Fatalf("List() failed: %v", err)
-	}
-
-	if len(ids) != initialCount+1 {
-		t.Errorf("List() returned %d keys, want %d", len(ids), initialCount+1)
-	}
-
-	// Verify our key is in the list
-	found := false
-	for _, id := range ids {
-		if id == keyPair.ID() {
-			found = true
-			break
+	for _, k := range []file.KeyType{file.KeyTypeX25519, file.KeyTypeUnknown, 99} {
+		if _, err := km.GenerateWithType(bob, k, pass); !stderrors.Is(err, file.ErrKeyType) {
+			t.Errorf("%v: %v", k, err)
 		}
 	}
-
-	if !found {
-		t.Error("Stored key ID not found in list")
-	}
 }
 
-func TestKeyManager_Delete(t *testing.T) {
-	km := NewKeyManager()
-
-	// Generate and store a key pair
-	keyPair, err := km.Generate()
-	if err != nil {
-		t.Fatalf("Generate() failed: %v", err)
+func TestKeyManagerRefuses(t *testing.T) {
+	pass := secret.From([]byte("correct horse"))
+	for _, dir := range []string{"", filepath.Join(t.TempDir(), "missing", "keys")} {
+		if _, err := NewKeyManager(dir); err == nil {
+			t.Errorf("directory %q accepted", dir)
+		}
 	}
-
-	if err := km.Store(keyPair); err != nil {
-		t.Fatalf("Store() failed: %v", err)
-	}
-
-	// Delete the key pair
-	if err := km.Delete(keyPair.ID()); err != nil {
-		t.Fatalf("Delete() failed: %v", err)
-	}
-
-	// Load should fail
-	_, err = km.Load(keyPair.ID())
-	if err == nil {
-		t.Error("Load() should fail after Delete()")
-	}
-}
-
-func TestKeyManager_ExtractEd25519PrivateKey(t *testing.T) {
-	km := NewKeyManager()
-
-	keyPair, err := km.Generate()
-	if err != nil {
-		t.Fatalf("Generate() failed: %v", err)
-	}
-
-	privateKey, err := km.ExtractEd25519PrivateKey(keyPair)
-	if err != nil {
-		t.Fatalf("ExtractEd25519PrivateKey() failed: %v", err)
-	}
-
-	if len(privateKey) != ed25519.PrivateKeySize {
-		t.Errorf("Private key size = %d, want %d", len(privateKey), ed25519.PrivateKeySize)
-	}
-}
-
-func TestKeyManager_ExtractEd25519PublicKey(t *testing.T) {
-	km := NewKeyManager()
-
-	keyPair, err := km.Generate()
-	if err != nil {
-		t.Fatalf("Generate() failed: %v", err)
-	}
-
-	publicKey, err := km.ExtractEd25519PublicKey(keyPair)
-	if err != nil {
-		t.Fatalf("ExtractEd25519PublicKey() failed: %v", err)
-	}
-
-	if len(publicKey) != ed25519.PublicKeySize {
-		t.Errorf("Public key size = %d, want %d", len(publicKey), ed25519.PublicKeySize)
-	}
-
-	// Verify it matches the key pair's public key
-	if string(publicKey) != string(keyPair.PublicKey().(ed25519.PublicKey)) {
-		t.Error("Extracted public key does not match key pair's public key")
-	}
-}
-
-func TestKeyManager_ExtractEd25519_WrongKeyType(t *testing.T) {
-	km := NewKeyManager()
-
-	// Generate Secp256k1 key
-	keyPair, err := km.GenerateWithType(crypto.KeyTypeSecp256k1)
-	if err != nil {
-		t.Fatalf("GenerateWithType() failed: %v", err)
-	}
-
-	// Extracting Ed25519 from Secp256k1 should fail
-	_, err = km.ExtractEd25519PrivateKey(keyPair)
-	if err == nil {
-		t.Error("ExtractEd25519PrivateKey() should fail for non-Ed25519 key")
-	}
-
-	_, err = km.ExtractEd25519PublicKey(keyPair)
-	if err == nil {
-		t.Error("ExtractEd25519PublicKey() should fail for non-Ed25519 key")
-	}
-}
-
-func TestKeyManager_RoundTrip(t *testing.T) {
-	km := NewKeyManager()
-	tmpDir := t.TempDir()
-
-	// Generate → Save → Load → Verify
-	original, err := km.Generate()
-	if err != nil {
-		t.Fatalf("Generate() failed: %v", err)
-	}
-
-	keyPath := filepath.Join(tmpDir, "roundtrip.pem")
-
-	if err := km.SaveToFile(original, keyPath); err != nil {
-		t.Fatalf("SaveToFile() failed: %v", err)
-	}
-
-	loaded, err := km.LoadFromFile(keyPath)
-	if err != nil {
-		t.Fatalf("LoadFromFile() failed: %v", err)
-	}
-
-	// Extract and compare keys
-	originalPriv, _ := km.ExtractEd25519PrivateKey(original)
-	loadedPriv, _ := km.ExtractEd25519PrivateKey(loaded)
-
-	if string(originalPriv) != string(loadedPriv) {
-		t.Error("Round-trip: private keys do not match")
-	}
-
-	originalPub, _ := km.ExtractEd25519PublicKey(original)
-	loadedPub, _ := km.ExtractEd25519PublicKey(loaded)
-
-	if string(originalPub) != string(loadedPub) {
-		t.Error("Round-trip: public keys do not match")
-	}
-}
-
-func TestKeyManagerStorageIsolation(t *testing.T) {
-	first, second := NewKeyManager(), NewKeyManagerWithStorage(nil)
-	key, err := first.Generate()
+	km, err := NewKeyManager(keyDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := first.Store(key); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"", "alice", "did:sage:alice", "did:sage:sepolia:alice"} {
+		if _, err := km.Generate(name, pass); err == nil {
+			t.Errorf("Generate for %q", name)
+		}
+		if _, err := km.Signer(name, pass); err == nil {
+			t.Errorf("Signer for %q", name)
+		}
+		if err := km.Delete(name); err == nil {
+			t.Errorf("Delete for %q", name)
+		}
 	}
-	if _, err := second.Load(key.ID()); !errors.Is(err, crypto.ErrKeyNotFound) {
-		t.Fatalf("independent manager unexpectedly shares storage: %v", err)
-	}
-	if first.Manager() != first {
-		t.Fatal("manager facade must retain storage ownership")
+	if _, err := km.Generate(alice, secret.Bytes{}); !stderrors.Is(err, file.ErrPassphrase) {
+		t.Errorf("no passphrase: %v", err)
 	}
 }
 
-func TestKeyManagerRejectsUnsupportedFormat(t *testing.T) {
-	km := NewKeyManager()
-	if _, err := km.ImportKeyPair([]byte("fixture"), crypto.KeyFormat("unknown")); !errors.Is(err, crypto.ErrInvalidKeyFormat) {
-		t.Fatal(err)
-	}
-	key, err := km.Generate()
+// TestKeysAreEncrypted: no file of the store holds the private key.
+func TestKeysAreEncrypted(t *testing.T) {
+	dir := keyDir(t)
+	pass := secret.From([]byte("correct horse"))
+	store, err := file.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := km.ExportKeyPair(key, crypto.KeyFormat("unknown")); !errors.Is(err, crypto.ErrInvalidKeyFormat) {
+	seed := strings.Repeat("k", ed25519.SeedSize)
+	if err := store.Import(file.ID{DID: mustDID(t, alice), Role: file.RoleSigning}, file.KeyTypeEd25519, secret.From([]byte(seed)), pass, file.WriteOptions{}); err != nil {
 		t.Fatal(err)
+	}
+	km, err := NewKeyManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A key that was imported with the tools of SAGE is the key of the agent.
+	signer, err := km.Signer(alice, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ed25519.NewKeyFromSeed([]byte(seed)).Public().(ed25519.PublicKey)
+	if string(signer.Public().Bytes()) != string(want) {
+		t.Error("another key came back")
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) == 0 {
+		t.Fatalf("%d files, %v", len(files), err)
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(filepath.Join(dir, f.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), seed) {
+			t.Errorf("%s holds the key", f.Name())
+		}
+		if info, err := f.Info(); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s has mode %v, %v", f.Name(), info.Mode(), err)
+		}
 	}
 }

@@ -20,6 +20,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -169,19 +170,19 @@ func TestLoadFromFile_UnsupportedExtension(t *testing.T) {
 func TestLoadEnv(t *testing.T) {
 	// Set environment variables
 	testEnv := map[string]string{
-		"SAGE_ADK_AGENT_ID":                "env-agent-id",
-		"SAGE_ADK_AGENT_NAME":              "env-agent",
-		"SAGE_ADK_SERVER_HOST":             "env-host",
-		"SAGE_ADK_SERVER_PORT":             "9090",
-		"SAGE_ADK_SAGE_DID":                "did:sage:env:789",
-		"SAGE_ADK_SAGE_PRIVATE_KEY_PATH":   "/env/key",
-		"SAGE_ADK_SAGE_NETWORK":            "sepolia",
-		"SAGE_ADK_SAGE_RPC_ENDPOINT":       "http://sepolia:8545",
-		"SAGE_ADK_SAGE_CONTRACT_ADDRESS":   "0xENV123",
-		"SAGE_ADK_SAGE_ENABLED":            "true",
-		"SAGE_ADK_LLM_PROVIDER":            "anthropic",
-		"SAGE_ADK_LLM_API_KEY":             "sk-env-key",
-		"SAGE_ADK_LLM_MODEL":               "claude-3",
+		"SAGE_ADK_AGENT_ID":              "env-agent-id",
+		"SAGE_ADK_AGENT_NAME":            "env-agent",
+		"SAGE_ADK_SERVER_HOST":           "env-host",
+		"SAGE_ADK_SERVER_PORT":           "9090",
+		"SAGE_ADK_SAGE_DID":              "did:sage:env:789",
+		"SAGE_ADK_SAGE_PRIVATE_KEY_PATH": "/env/key",
+		"SAGE_ADK_SAGE_NETWORK":          "sepolia",
+		"SAGE_ADK_SAGE_RPC_ENDPOINT":     "http://sepolia:8545",
+		"SAGE_ADK_SAGE_CONTRACT_ADDRESS": "0xENV123",
+		"SAGE_ADK_SAGE_ENABLED":          "true",
+		"SAGE_ADK_LLM_PROVIDER":          "anthropic",
+		"SAGE_ADK_LLM_API_KEY":           "sk-env-key",
+		"SAGE_ADK_LLM_MODEL":             "claude-3",
 	}
 
 	for k, v := range testEnv {
@@ -220,6 +221,25 @@ func TestLoadEnv(t *testing.T) {
 				t.Errorf("%s = %v, want %v", tt.name, tt.got, tt.want)
 			}
 		})
+	}
+}
+
+func TestLoadEnv_RegistryNodes(t *testing.T) {
+	t.Setenv("SAGE_ADK_SAGE_RPC_ENDPOINTS", "https://b.example,https://c.example/key")
+	t.Setenv("SAGE_ADK_SAGE_SINGLE_TRUSTED_NODE", "true")
+
+	cfg := DefaultConfig()
+	if cfg.SAGE.SingleTrustedNode {
+		t.Error("a single node is trusted by default")
+	}
+	if err := cfg.LoadEnv(); err != nil {
+		t.Fatalf("LoadEnv failed: %v", err)
+	}
+	if want := []string{"https://b.example", "https://c.example/key"}; !slices.Equal(cfg.SAGE.RPCEndpoints, want) {
+		t.Errorf("SAGE.RPCEndpoints = %v, want %v", cfg.SAGE.RPCEndpoints, want)
+	}
+	if !cfg.SAGE.SingleTrustedNode {
+		t.Error("SAGE.SingleTrustedNode = false, want true")
 	}
 }
 

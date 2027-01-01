@@ -19,12 +19,16 @@ package sage
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"sync"
-	"time"
+
+	"github.com/sage-x-project/sage/core/clock"
+	"github.com/sage-x-project/sage/core/did"
+	"github.com/sage-x-project/sage/core/fetch"
+	"github.com/sage-x-project/sage/core/httpwire"
+	"github.com/sage-x-project/sage/core/replay"
+	"github.com/sage-x-project/sage/core/secret"
 
 	"github.com/sage-x-project/sage-adk/config"
 	"github.com/sage-x-project/sage-adk/core/protocol"
@@ -32,77 +36,103 @@ import (
 	"github.com/sage-x-project/sage-adk/pkg/types"
 )
 
-// Adapter implements the ProtocolAdapter interface for SAGE protocol.
+// replayCapacity bounds the memory for the nonces of received messages. When it
+// is full, messages are refused until old nonces expire.
+var replayCapacity = replay.Capacity{PerOwner: 1_000, PerScope: 50_000, Total: 100_000}
+
+// Adapter implements the ProtocolAdapter interface for the SAGE protocol. It is
+// one agent: it signs what it sends as that agent, and the servers made for it
+// (NewNetworkServer) accept only messages to that agent.
 type Adapter struct {
-	config         *config.SAGEConfig
-	agentDID       string
-	signingManager *SigningManager
-	nonceCache     *NonceCache
-	didResolver    *DIDResolver
-	keyManager     *KeyManager
-	privateKey     ed25519.PrivateKey
-	networkClient  *NetworkClient
-	remoteEndpoint string // Remote agent endpoint for message transmission
+	agent httpwire.Config
+
+	// Whoever registered a remote agent chose the endpoint in the registry, so
+	// the client for it reaches public addresses only. The operator client is
+	// for SetRemoteEndpoint.
+	registry *httpwire.Client
+	operator *httpwire.Client
+
 	mu             sync.RWMutex
+	remoteAgent    did.DID
+	remoteEndpoint string
 }
 
-// NewAdapter creates a new SAGE protocol adapter.
-func NewAdapter(cfg *config.SAGEConfig) (*Adapter, error) {
-	if cfg == nil {
-		return nil, errors.ErrConfigurationError.WithMessage("SAGE config is nil")
+// NewAdapter creates the adapter of the agent cfg.DID. Its signing key comes
+// from the encrypted key store at cfg.PrivateKeyPath, and the keys of its peers
+// from the registry of cfg.Network. There is no adapter without them.
+//
+// The nonces of received messages are in memory. So for the first minute after
+// a start, the adapter refuses messages that could have been received before
+// it. Use one adapter for all servers of the agent in a process. An agent with
+// several processes needs NewAdapterFor and a replay store that they share.
+func NewAdapter(cfg *config.SAGEConfig, passphrase secret.Bytes) (*Adapter, error) {
+	return newAdapter(cfg, passphrase, clock.System(), slog.Default())
+}
+
+func newAdapter(cfg *config.SAGEConfig, passphrase secret.Bytes, c clock.Clock, log *slog.Logger) (*Adapter, error) {
+	refuse := func(err error) (*Adapter, error) {
+		return nil, errors.ErrConfigurationError.WithMessage("invalid SAGE configuration").Wrap(err)
 	}
-
-	if cfg.DID == "" {
-		return nil, errors.ErrConfigurationError.WithDetail("field", "DID")
+	options, err := FromADKConfig(cfg)
+	if err != nil {
+		return refuse(err)
 	}
-
-	if cfg.Network == "" {
-		return nil, errors.ErrConfigurationError.WithDetail("field", "Network")
+	self, err := did.Parse(options.LocalDID)
+	if err != nil {
+		return refuse(err)
 	}
-
-	// Initialize signing manager
-	signingManager := NewSigningManager()
-
-	// Initialize nonce cache for replay protection (10000 max nonces)
-	nonceCache := NewNonceCache(10000)
-
-	// Initialize DID resolver (optional - allows working without blockchain)
-	var didResolver *DIDResolver
-	// Note: DID resolver initialization requires blockchain connectivity
-	// Skip for now - will be initialized when needed
-
-	// Initialize key manager
-	keyManager := NewKeyManager()
-
-	// Load private key if path is provided
-	var privateKey ed25519.PrivateKey
-	if cfg.PrivateKeyPath != "" {
-		keyPair, err := keyManager.LoadFromFile(cfg.PrivateKeyPath)
-		if err != nil {
-			// Private key is optional - log warning but continue
-			// This allows the adapter to work without signing capability
-		} else {
-			// Extract Ed25519 private key
-			privateKey, err = keyManager.ExtractEd25519PrivateKey(keyPair)
-			if err != nil {
-				// Key type mismatch - log warning but continue
-			}
-		}
+	if self.Chain() != did.ChainEthereum {
+		return refuse(fmt.Errorf("the registry of %s lists no agents of the chain in the DID", cfg.Network))
 	}
+	settings, err := newSettings(options, log)
+	if err != nil {
+		return refuse(err)
+	}
+	resolver, err := newDIDResolver(options, c, settings)
+	if err != nil {
+		return refuse(err)
+	}
+	keys, err := NewKeyManager(options.KeyStore.Directory)
+	if err != nil {
+		return refuse(err)
+	}
+	signer, err := keys.Signer(options.LocalDID, passphrase)
+	if err != nil {
+		return refuse(err)
+	}
+	store, err := replay.NewMemStore(c, replayCapacity)
+	if err != nil {
+		return refuse(err)
+	}
+	return NewAdapterFor(httpwire.Config{
+		Clock: c, Settings: settings, Store: store, Resolver: resolver.Resolver(), Self: self, Signer: signer,
+	})
+}
 
-	// Initialize network client
-	networkClient := NewNetworkClient(nil)
-
-	return &Adapter{
-		config:         cfg,
-		agentDID:       cfg.DID,
-		signingManager: signingManager,
-		nonceCache:     nonceCache,
-		didResolver:    didResolver,
-		keyManager:     keyManager,
-		privateKey:     privateKey,
-		networkClient:  networkClient,
-	}, nil
+// NewAdapterFor creates the adapter of an agent that the host describes itself,
+// for example with a key in an HSM or a replay store that several processes
+// share. Every member of agent is required.
+func NewAdapterFor(agent httpwire.Config) (*Adapter, error) {
+	refuse := func(err error) (*Adapter, error) {
+		return nil, errors.ErrConfigurationError.WithMessage("invalid SAGE agent").Wrap(err)
+	}
+	public, err := fetch.NewRegistry(fetch.RegistryOptions{Options: fetch.DefaultOptions()})
+	if err != nil {
+		return refuse(err)
+	}
+	chosen, err := fetch.NewOperator(fetch.DefaultOptions())
+	if err != nil {
+		return refuse(err)
+	}
+	registry, err := httpwire.NewClient(agent, public)
+	if err != nil {
+		return refuse(err)
+	}
+	operator, err := httpwire.NewClient(agent, chosen)
+	if err != nil {
+		return refuse(err)
+	}
+	return &Adapter{agent: agent, registry: registry, operator: operator}, nil
 }
 
 // Name returns the adapter name.
@@ -110,7 +140,23 @@ func (a *Adapter) Name() string {
 	return "sage"
 }
 
-// SetRemoteEndpoint sets the remote agent endpoint for message transmission.
+// SetRemoteAgent sets the DID of the agent that messages go to. Each message is
+// signed for that agent, and only its signature makes an answer valid.
+func (a *Adapter) SetRemoteAgent(agentDID string) error {
+	d, err := did.Parse(agentDID)
+	if err != nil {
+		return errors.ErrInvalidInput.WithMessage("invalid DID of the remote agent").Wrap(err)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.remoteAgent = d
+	return nil
+}
+
+// SetRemoteEndpoint sets the address of the remote agent, a scheme and an
+// authority such as "https://agent.example", for messages that do not go to the
+// endpoint in the registry. Loopback and private addresses are allowed, so the
+// endpoint must be the choice of the operator and not come from a peer.
 func (a *Adapter) SetRemoteEndpoint(endpoint string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -119,163 +165,79 @@ func (a *Adapter) SetRemoteEndpoint(endpoint string) {
 
 // GetRemoteEndpoint returns the configured remote endpoint.
 func (a *Adapter) GetRemoteEndpoint() string {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	return a.remoteEndpoint
+	_, endpoint := a.remote()
+	return endpoint
 }
 
-// SendMessage sends a message using the SAGE protocol.
-// Adds security metadata, signs the message, and prepares it for transmission.
+func (a *Adapter) remote() (did.DID, string) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.remoteAgent, a.remoteEndpoint
+}
+
+// SendMessage sends a signed message to the remote agent and drops the reply.
+// It returns nil only if the remote agent signed that it accepted the message.
 func (a *Adapter) SendMessage(ctx context.Context, msg *types.Message) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	_, err := a.Request(ctx, msg)
+	return err
+}
 
-	// 1. Validate message
+// Request sends a signed message to the remote agent and returns its verified
+// reply, or nil if it accepted the message without one. The security metadata of
+// msg are not sent, because the signature is made over the whole message.
+//
+// After an error it is not known whether the message arrived. An error that is
+// core.ErrAuthentication means that no answer of the remote agent came back.
+func (a *Adapter) Request(ctx context.Context, msg *types.Message) (*types.Message, error) {
 	if msg == nil {
-		return errors.ErrInvalidInput.WithMessage("message is nil")
+		return nil, errors.ErrInvalidInput.WithMessage("message is nil")
 	}
-
-	if err := msg.Validate(); err != nil {
-		return errors.ErrInvalidInput.
-			WithMessage("message validation failed").
-			WithDetail("error", err.Error())
-	}
-
-	// 2. Add security metadata
-	if err := a.addSecurityMetadata(msg); err != nil {
-		return err
-	}
-
-	// 3. Sign message (optional - only if we have key material)
-	if err := a.signMessage(msg); err != nil {
-		return errors.ErrOperationFailed.
-			WithMessage("failed to sign message").
-			WithDetail("error", err.Error())
-	}
-
-	// 4. Actual network transmission
-	if a.remoteEndpoint == "" {
-		// No endpoint configured - message is prepared but not sent
-		// This allows testing and preparation without network transmission
-		return nil
-	}
-
-	// Unlock before network call to avoid blocking
-	a.mu.Unlock()
-	err := a.networkClient.SendMessage(ctx, a.remoteEndpoint, msg)
-	a.mu.Lock()
-
+	payload, err := encodeMessage(msg)
 	if err != nil {
-		return errors.ErrOperationFailed.
-			WithMessage("failed to send message over network").
-			WithDetail("endpoint", a.remoteEndpoint).
-			WithDetail("error", err.Error())
+		return nil, errors.ErrInvalidInput.WithMessage("message validation failed").Wrap(err)
 	}
-
-	return nil
+	peer, endpoint := a.remote()
+	if peer.IsZero() {
+		return nil, errors.ErrConfigurationError.WithMessage("no remote agent is set")
+	}
+	client := a.operator
+	if endpoint == "" {
+		client = a.registry
+		if endpoint, err = a.registeredEndpoint(ctx, peer); err != nil {
+			return nil, err
+		}
+	}
+	answer, err := client.Send(ctx, endpoint, envelope(msg, peer, payload))
+	if err != nil {
+		return nil, notSent(err)
+	}
+	return openReply(answer)
 }
 
-// ReceiveMessage receives a message using the SAGE protocol.
-// Receives message from transport layer and validates security.
+func (a *Adapter) registeredEndpoint(ctx context.Context, peer did.DID) (string, error) {
+	agent, err := did.ResolveAgent(ctx, a.agent.Resolver, peer, did.Policy{Clock: a.agent.Clock, Settings: a.agent.Settings})
+	if err != nil {
+		return "", notSent(err)
+	}
+	endpoint := agent.Profile().Endpoint
+	if endpoint == "" {
+		return "", errors.ErrConfigurationError.WithMessage("the registry has no endpoint for the remote agent")
+	}
+	return endpoint, nil
+}
+
+// ReceiveMessage is not implemented: messages come in through a NetworkServer,
+// which hands them to its handler.
 func (a *Adapter) ReceiveMessage(ctx context.Context) (*types.Message, error) {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-
-	// 1. Receive message from transport layer
-	// TODO: Implement transport layer
-	// For now, return not implemented error
-	return nil, errors.ErrNotImplemented.
-		WithMessage("SAGE transport layer not implemented")
-
-	// When transport is implemented, the flow will be:
-	// 1. msg := transport.Receive()
-	// 2. if err := a.Verify(ctx, msg); err != nil { return nil, err }
-	// 3. return msg, nil
+	return nil, errors.ErrNotImplemented.WithMessage("SAGE messages are received by a NetworkServer")
 }
 
-// Verify verifies a message according to SAGE protocol.
-// Performs complete security validation including signature, nonce, and timestamp verification.
+// Verify refuses every message. A SAGE signature covers the envelope and the
+// HTTP request around a message, and a NetworkServer checks both before its
+// handler gets the message. What is in a types.Message alone proves nothing,
+// also when it has the signature of an earlier version.
 func (a *Adapter) Verify(ctx context.Context, msg *types.Message) error {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-
-	// 1. Validate security metadata presence
-	if msg.Security == nil {
-		return errors.ErrInvalidInput.WithMessage("missing security metadata for SAGE protocol")
-	}
-
-	// 2. Validate protocol mode
-	if msg.Security.Mode != types.ProtocolModeSAGE {
-		return errors.ErrProtocolMismatch.
-			WithDetail("expected", "SAGE").
-			WithDetail("got", string(msg.Security.Mode))
-	}
-
-	// 3. Validate security metadata fields
-	if err := msg.Security.Validate(); err != nil {
-		return errors.ErrInvalidInput.
-			WithMessage("security metadata validation failed").
-			WithDetail("error", err.Error())
-	}
-
-	// 4. Verify timestamp (prevent messages that are too old or too far in future)
-	maxClockSkew := 5 * time.Minute // 5 minutes tolerance
-	if err := a.signingManager.ValidateTimestamp(msg.Security.Timestamp, maxClockSkew); err != nil {
-		return errors.ErrInvalidValue.
-			WithMessage("timestamp validation failed").
-			WithDetail("error", err.Error())
-	}
-
-	// 5. Verify the signature. SAGE mode always requires one (Validate above);
-	// the nonce is recorded only after the signature verifies, so a forged
-	// message cannot consume another sender's nonce.
-	{
-		// Resolve DID to get public key
-		if a.didResolver == nil {
-			return errors.ErrOperationFailed.
-				WithMessage("cannot verify signature: DID resolver not available")
-		}
-
-		publicKey, err := a.didResolver.ResolvePublicKey(ctx, msg.Security.AgentDID)
-		if err != nil {
-			return errors.ErrOperationFailed.
-				WithMessage("failed to resolve public key for DID").
-				WithDetail("did", msg.Security.AgentDID).
-				WithDetail("error", err.Error())
-		}
-
-		// Type assert to ed25519.PublicKey
-		ed25519PubKey, ok := publicKey.(ed25519.PublicKey)
-		if !ok {
-			return errors.ErrOperationFailed.
-				WithMessage("public key is not Ed25519 type").
-				WithDetail("did", msg.Security.AgentDID)
-		}
-
-		// Verify signature using legacy method
-		// TODO: Update to use RFC 9421 when message format supports it
-		signatureEnvelope := &SignatureEnvelope{
-			Algorithm: string(msg.Security.Signature.Algorithm),
-			KeyID:     msg.Security.Signature.KeyID,
-			Value:     base64Encode(msg.Security.Signature.Signature),
-		}
-
-		if err := a.signingManager.VerifySignature(msg, signatureEnvelope, ed25519PubKey); err != nil {
-			return errors.ErrSignatureInvalid.
-				WithMessage("signature verification failed").
-				WithDetail("error", err.Error())
-		}
-	}
-
-	// 6. Verify nonce (prevent replay attacks)
-	if err := a.nonceCache.Check(msg.Security.Nonce); err != nil {
-		return errors.ErrInvalidValue.
-			WithMessage("nonce validation failed - possible replay attack").
-			WithDetail("nonce", msg.Security.Nonce).
-			WithDetail("error", err.Error())
-	}
-
-	return nil
+	return errors.ErrSignatureInvalid.WithMessage("a message without its SAGE envelope cannot be verified")
 }
 
 // SupportsStreaming returns false as SAGE streaming is not implemented.
@@ -283,102 +245,7 @@ func (a *Adapter) SupportsStreaming() bool {
 	return false
 }
 
-// Stream sends a message and streams the response through the callback.
-// Phase 1: Not implemented.
+// Stream is not implemented.
 func (a *Adapter) Stream(ctx context.Context, fn protocol.StreamFunc) error {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-
 	return errors.ErrNotImplemented.WithMessage("SAGE streaming not implemented")
-}
-
-// Helper functions
-
-// addSecurityMetadata adds SAGE security metadata to a message
-func (a *Adapter) addSecurityMetadata(msg *types.Message) error {
-	// Generate nonce for replay protection
-	nonce, err := generateSecureNonce()
-	if err != nil {
-		return errors.ErrOperationFailed.
-			WithMessage("failed to generate nonce").
-			WithDetail("error", err.Error())
-	}
-
-	// Create security metadata
-	msg.Security = &types.SecurityMetadata{
-		Mode:      types.ProtocolModeSAGE,
-		AgentDID:  a.agentDID,
-		Nonce:     nonce,
-		Timestamp: time.Now(),
-		Sequence:  0, // TODO: Implement sequence counter
-	}
-
-	return nil
-}
-
-// signMessage signs a message using the signing manager
-func (a *Adapter) signMessage(msg *types.Message) error {
-	// Check if security metadata exists
-	if msg.Security == nil {
-		return errors.ErrInvalidInput.WithMessage("security metadata is missing")
-	}
-
-	// Check if we have a private key
-	if a.privateKey == nil {
-		// No private key available - skip signing
-		// This is not an error, signing is optional
-		return nil
-	}
-
-	// Generate key ID from agent DID
-	keyID := a.agentDID + "#key-1"
-
-	// Sign the message using the signing manager
-	signatureEnvelope, err := a.signingManager.SignMessage(msg, a.privateKey, keyID)
-	if err != nil {
-		return errors.ErrOperationFailed.
-			WithMessage("failed to sign message").
-			WithDetail("error", err.Error())
-	}
-
-	// Decode signature from base64 to bytes
-	signatureBytes, err := base64.StdEncoding.DecodeString(signatureEnvelope.Value)
-	if err != nil {
-		return errors.ErrOperationFailed.
-			WithMessage("failed to decode signature").
-			WithDetail("error", err.Error())
-	}
-
-	// Add signature to security metadata
-	msg.Security.Signature = &types.SignatureData{
-		Algorithm:    types.SignatureAlgorithm(signatureEnvelope.Algorithm),
-		KeyID:        signatureEnvelope.KeyID,
-		Signature:    signatureBytes,
-		SignedFields: []string{"message_id", "role", "parts", "timestamp", "nonce"},
-	}
-
-	return nil
-}
-
-// generateSecureNonce generates a cryptographically secure nonce
-func generateSecureNonce() (string, error) {
-	// Use combination of timestamp and random bytes
-	timestamp := time.Now().UnixNano()
-
-	// Generate 16 random bytes
-	randomBytes := make([]byte, 16)
-	if _, err := rand.Read(randomBytes); err != nil {
-		return "", err
-	}
-
-	// Combine timestamp and random bytes
-	combined := append([]byte(fmt.Sprintf("%d", timestamp)), randomBytes...)
-
-	// Encode to base64
-	return base64.StdEncoding.EncodeToString(combined), nil
-}
-
-// base64Encode encodes bytes to base64 string
-func base64Encode(data []byte) string {
-	return base64.StdEncoding.EncodeToString(data)
 }

@@ -105,6 +105,12 @@ func (c *Config) LoadEnv() error {
 	if v := os.Getenv("SAGE_ADK_SAGE_RPC_ENDPOINT"); v != "" {
 		c.SAGE.RPCEndpoint = v
 	}
+	if v := os.Getenv("SAGE_ADK_SAGE_RPC_ENDPOINTS"); v != "" {
+		c.SAGE.RPCEndpoints = strings.Split(v, ",")
+	}
+	if v := os.Getenv("SAGE_ADK_SAGE_SINGLE_TRUSTED_NODE"); v != "" {
+		c.SAGE.SingleTrustedNode = v == "true" || v == "1"
+	}
 	if v := os.Getenv("SAGE_ADK_SAGE_CONTRACT_ADDRESS"); v != "" {
 		c.SAGE.ContractAddress = v
 	}

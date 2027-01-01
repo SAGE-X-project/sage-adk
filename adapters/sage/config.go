@@ -20,7 +20,6 @@ package sage
 import (
 	"fmt"
 	"math/big"
-	"path/filepath"
 	"time"
 
 	sageconfig "github.com/sage-x-project/sage-adk/adapters/sage/configmodel"
@@ -35,7 +34,7 @@ type Config struct {
 
 	// ADK-specific fields
 	LocalDID       string // The local agent's DID
-	PrivateKeyPath string // Path to the private key file
+	PrivateKeyPath string // Directory of the encrypted key store
 }
 
 // FromADKConfig converts application settings to the ADK adapter options.
@@ -60,10 +59,17 @@ func FromADKConfig(adkCfg *adkconfig.SAGEConfig) (*Config, error) {
 
 	// Map chain ID from network name
 	chainID := getChainIDFromNetwork(adkCfg.Network)
+	if chainID == nil {
+		return nil, fmt.Errorf("unknown network: %s", adkCfg.Network)
+	}
 
 	// Create blockchain configuration
 	blockchainCfg := &sageconfig.BlockchainConfig{
 		NetworkRPC:     adkCfg.RPCEndpoint,
+		AdditionalRPCs: adkCfg.RPCEndpoints,
+
+		SingleTrustedNode: adkCfg.SingleTrustedNode,
+
 		ContractAddr:   adkCfg.ContractAddress,
 		ChainID:        chainID,
 		GasLimit:       3000000,                  // Default gas limit
@@ -82,18 +88,16 @@ func FromADKConfig(adkCfg *adkconfig.SAGEConfig) (*Config, error) {
 		CacheTTL:        adkCfg.CacheTTL,
 	}
 
-	// Default cache TTL if not specified
+	// Default cache TTL if not specified. The resolver takes at most the time
+	// that the SAGE settings allow.
 	if didCfg.CacheTTL == 0 {
 		didCfg.CacheTTL = 1 * time.Hour
 	}
 
 	// Create key store configuration
-	keyStoreDir := filepath.Dir(adkCfg.PrivateKeyPath)
-	// Keep the directory as-is, don't change "." to "keys"
-
 	keyStoreCfg := &sageconfig.KeyStoreConfig{
 		Type:      "file",
-		Directory: keyStoreDir,
+		Directory: adkCfg.PrivateKeyPath,
 	}
 
 	// Create logging configuration (optional, use defaults)
@@ -120,7 +124,8 @@ func FromADKConfig(adkCfg *adkconfig.SAGEConfig) (*Config, error) {
 	}, nil
 }
 
-// getChainIDFromNetwork returns the chain ID for a given network name.
+// getChainIDFromNetwork returns the chain ID for a given network name, or nil
+// for a name that it does not know.
 func getChainIDFromNetwork(network string) *big.Int {
 	switch network {
 	case "ethereum", "mainnet":
@@ -136,8 +141,7 @@ func getChainIDFromNetwork(network string) *big.Int {
 	case "local", "localhost":
 		return big.NewInt(31337)
 	default:
-		// Default to local network
-		return big.NewInt(31337)
+		return nil
 	}
 }
 

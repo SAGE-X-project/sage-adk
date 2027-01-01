@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-// Package configmodel contains ADK-owned options for its legacy SAGE adapter.
+// Package configmodel contains ADK-owned options for its SAGE adapter.
 // These data types are not the SAGE application's internal configuration API.
 package configmodel
 
@@ -18,9 +18,14 @@ type Config struct {
 	Logging     *LoggingConfig    `json:"logging"`
 }
 
-// BlockchainConfig describes the adapter's registry connection.
+// BlockchainConfig describes the adapter's registry connection. NetworkRPC and
+// AdditionalRPCs are the nodes that must agree; SingleTrustedNode allows
+// NetworkRPC to be the only one.
 type BlockchainConfig struct {
-	NetworkRPC     string        `json:"network_rpc"`
+	NetworkRPC        string   `json:"network_rpc"`
+	AdditionalRPCs    []string `json:"additional_rpcs"`
+	SingleTrustedNode bool     `json:"single_trusted_node"`
+
 	ContractAddr   string        `json:"contract_address"`
 	ChainID        *big.Int      `json:"chain_id"`
 	GasLimit       uint64        `json:"gas_limit"`

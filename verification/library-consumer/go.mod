@@ -9,6 +9,7 @@ require (
 	github.com/sage-x-project/did-go/advanced/sage v0.0.0-20261018163844-6cd2c9c6cbe8
 	github.com/sage-x-project/sage v1.5.3-0.20270101003956-3a65bad378c6
 	github.com/sage-x-project/sage-adk v0.0.0
+	github.com/sage-x-project/sage/core v0.0.0-20270101003956-3a65bad378c6
 )
 
 require (
@@ -45,6 +46,8 @@ require (
 	github.com/lib/pq v1.10.9 // indirect
 	github.com/mr-tron/base58 v1.3.0 // indirect
 	github.com/redis/go-redis/v9 v9.7.0 // indirect
+	github.com/sage-x-project/sage/adapters/keystore/file v0.0.0-20270101003956-3a65bad378c6 // indirect
+	github.com/sage-x-project/sage/adapters/registry/ethereum v0.0.0-20270101003956-3a65bad378c6 // indirect
 	github.com/sashabaranov/go-openai v1.41.2 // indirect
 	github.com/segmentio/asm v1.2.0 // indirect
 	github.com/shirou/gopsutil v3.21.11+incompatible // indirect

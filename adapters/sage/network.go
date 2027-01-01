@@ -18,246 +18,102 @@
 package sage
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
 	"time"
+
+	"github.com/sage-x-project/sage/core/httpwire"
 
 	"github.com/sage-x-project/sage-adk/pkg/errors"
 	"github.com/sage-x-project/sage-adk/pkg/types"
 )
 
-// NetworkClient handles HTTP communication for SAGE protocol.
-type NetworkClient struct {
-	httpClient *http.Client
-	timeout    time.Duration
-}
-
-// NetworkConfig configures the network client.
-type NetworkConfig struct {
-	Timeout         time.Duration
-	MaxRetries      int
-	RetryDelay      time.Duration
-	MaxIdleConns    int
-	IdleConnTimeout time.Duration
-}
-
-// DefaultNetworkConfig returns default network configuration.
-func DefaultNetworkConfig() *NetworkConfig {
-	return &NetworkConfig{
-		Timeout:         30 * time.Second,
-		MaxRetries:      3,
-		RetryDelay:      1 * time.Second,
-		MaxIdleConns:    100,
-		IdleConnTimeout: 90 * time.Second,
-	}
-}
-
-// NewNetworkClient creates a new network client.
-func NewNetworkClient(config *NetworkConfig) *NetworkClient {
-	if config == nil {
-		config = DefaultNetworkConfig()
-	}
-
-	return &NetworkClient{
-		httpClient: &http.Client{
-			Timeout: config.Timeout,
-			Transport: &http.Transport{
-				MaxIdleConns:        config.MaxIdleConns,
-				IdleConnTimeout:     config.IdleConnTimeout,
-				DisableCompression:  false,
-				DisableKeepAlives:   false,
-				MaxIdleConnsPerHost: 10,
-			},
-		},
-		timeout: config.Timeout,
-	}
-}
-
-// SendMessage sends a message to the remote endpoint via HTTP POST.
-func (nc *NetworkClient) SendMessage(ctx context.Context, endpoint string, msg *types.Message) error {
-	if endpoint == "" {
-		return errors.ErrInvalidInput.WithMessage("endpoint cannot be empty")
-	}
-
-	if msg == nil {
-		return errors.ErrInvalidInput.WithMessage("message cannot be nil")
-	}
-
-	// Serialize message to JSON
-	messageBytes, err := json.Marshal(msg)
-	if err != nil {
-		return errors.ErrOperationFailed.
-			WithMessage("failed to marshal message").
-			WithDetail("error", err.Error())
-	}
-
-	// Create HTTP request
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(messageBytes))
-	if err != nil {
-		return errors.ErrOperationFailed.
-			WithMessage("failed to create HTTP request").
-			WithDetail("error", err.Error())
-	}
-
-	// Set headers
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "sage-adk/1.0")
-
-	// Add SAGE protocol headers
-	if msg.Security != nil {
-		req.Header.Set("X-SAGE-Protocol-Mode", string(msg.Security.Mode))
-		req.Header.Set("X-SAGE-Agent-DID", msg.Security.AgentDID)
-		req.Header.Set("X-SAGE-Nonce", msg.Security.Nonce)
-		req.Header.Set("X-SAGE-Timestamp", msg.Security.Timestamp.Format(time.RFC3339))
-	}
-
-	// Send request
-	resp, err := nc.httpClient.Do(req)
-	if err != nil {
-		return errors.ErrOperationFailed.
-			WithMessage("failed to send HTTP request").
-			WithDetail("endpoint", endpoint).
-			WithDetail("error", err.Error())
-	}
-	defer resp.Body.Close()
-
-	// Check response status
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		return errors.ErrOperationFailed.
-			WithMessage("HTTP request failed").
-			WithDetail("status_code", fmt.Sprintf("%d", resp.StatusCode)).
-			WithDetail("response", string(bodyBytes))
-	}
-
-	return nil
-}
-
-// ReceiveMessage receives a message from HTTP request body.
-func (nc *NetworkClient) ReceiveMessage(req *http.Request) (*types.Message, error) {
-	if req == nil {
-		return nil, errors.ErrInvalidInput.WithMessage("request cannot be nil")
-	}
-
-	// Read request body
-	bodyBytes, err := io.ReadAll(req.Body)
-	if err != nil {
-		return nil, errors.ErrOperationFailed.
-			WithMessage("failed to read request body").
-			WithDetail("error", err.Error())
-	}
-	defer req.Body.Close()
-
-	// Deserialize message
-	var msg types.Message
-	if err := json.Unmarshal(bodyBytes, &msg); err != nil {
-		return nil, errors.ErrOperationFailed.
-			WithMessage("failed to unmarshal message").
-			WithDetail("error", err.Error())
-	}
-
-	return &msg, nil
-}
-
-// Close closes the network client and releases resources.
-func (nc *NetworkClient) Close() error {
-	nc.httpClient.CloseIdleConnections()
-	return nil
-}
-
-// MessageHandler is a function type for handling incoming messages.
+// MessageHandlerFunc handles a message that passed every check of SAGE.
+// Security.AgentDID of the message is the agent that signed it, and the other
+// parts are what that agent says. A reply is signed and sent back; nil means
+// that the message was accepted without one. After an error the peer learns only
+// that there was one.
 type MessageHandlerFunc func(ctx context.Context, msg *types.Message) (*types.Message, error)
 
-// NetworkServer provides HTTP server for receiving SAGE messages.
-type NetworkServer struct {
-	httpServer *http.Server
-	handler    MessageHandlerFunc
+// ServerConfig says where a NetworkServer listens.
+type ServerConfig struct {
+	// Addr is the TCP address to listen on, such as ":8443".
+	Addr string
+
+	// Origin is the scheme and authority that peers use, without a path, such
+	// as "https://agent.example". Peers sign it, so a request that was signed
+	// for another address is refused. Behind a proxy it is the address of the
+	// proxy.
+	Origin string
+
+	// Plaintext allows requests without TLS: from a loopback address, or from
+	// a proxy that ends TLS. By default there are none.
+	Plaintext httpwire.Plaintext
 }
 
-// NewNetworkServer creates a new network server.
-func NewNetworkServer(addr string, handler MessageHandlerFunc) *NetworkServer {
-	ns := &NetworkServer{
-		handler: handler,
+// NetworkServer receives the SAGE messages for one agent at POST /messages.
+type NetworkServer struct {
+	httpServer *http.Server
+	plaintext  httpwire.Plaintext
+}
+
+// NewNetworkServer creates a server for the agent of the adapter. The handler
+// gets only messages that were signed for this agent and for the origin of cfg,
+// by an active agent of the registry, and each of them once. Every other request
+// gets the same answer, and the log says why it was refused.
+func NewNetworkServer(adapter *Adapter, cfg ServerConfig, handler MessageHandlerFunc) (*NetworkServer, error) {
+	if adapter == nil || handler == nil {
+		return nil, errors.ErrInvalidInput.WithMessage("a SAGE server needs an adapter and a handler")
+	}
+	messages, err := httpwire.NewServer(adapter.agent, httpwire.ServerOptions{
+		Origin: cfg.Origin, Plaintext: cfg.Plaintext, Handler: adapter.deliver(handler),
+	})
+	if err != nil {
+		return nil, errors.ErrConfigurationError.WithMessage("invalid SAGE server").Wrap(err)
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/sage/message", ns.handleMessage)
-	mux.HandleFunc("/health", ns.handleHealth)
+	mux.Handle(httpwire.Path, messages)
+	mux.HandleFunc("/health", handleHealth)
 
-	ns.httpServer = &http.Server{
-		Addr:           addr,
-		Handler:        mux,
-		ReadTimeout:    30 * time.Second,
-		WriteTimeout:   30 * time.Second,
-		IdleTimeout:    120 * time.Second,
-		MaxHeaderBytes: 1 << 20, // 1 MB
-	}
-
-	return ns
-}
-
-// handleMessage handles incoming SAGE messages.
-func (ns *NetworkServer) handleMessage(w http.ResponseWriter, r *http.Request) {
-	// Only accept POST requests
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	// Read and deserialize message
-	bodyBytes, err := io.ReadAll(r.Body)
-	if err != nil {
-		http.Error(w, "Failed to read request body", http.StatusBadRequest)
-		return
-	}
-	defer r.Body.Close()
-
-	var msg types.Message
-	if err := json.Unmarshal(bodyBytes, &msg); err != nil {
-		http.Error(w, "Failed to parse message", http.StatusBadRequest)
-		return
-	}
-
-	// Call handler
-	if ns.handler != nil {
-		response, err := ns.handler(r.Context(), &msg)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		// Send response if handler returned one
-		if response != nil {
-			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode(response); err != nil {
-				http.Error(w, "Failed to encode response", http.StatusInternalServerError)
-				return
-			}
-		} else {
-			w.WriteHeader(http.StatusAccepted)
-		}
-	} else {
-		w.WriteHeader(http.StatusAccepted)
-	}
+	return &NetworkServer{
+		plaintext: cfg.Plaintext,
+		httpServer: &http.Server{
+			Addr:              cfg.Addr,
+			Handler:           mux,
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			WriteTimeout:      30 * time.Second,
+			IdleTimeout:       120 * time.Second,
+			MaxHeaderBytes:    1 << 20, // 1 MB
+		},
+	}, nil
 }
 
 // handleHealth handles health check requests.
-func (ns *NetworkServer) handleHealth(w http.ResponseWriter, r *http.Request) {
+func handleHealth(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]string{
-		"status": "healthy",
+	// The status is sent. An error here means that the client has gone.
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"status":  "healthy",
 		"service": "sage-adk",
 	})
 }
 
-// Start starts the HTTP server.
+// Start starts the server without TLS. It needs a ServerConfig that allows
+// plaintext.
 func (ns *NetworkServer) Start() error {
+	if ns.plaintext == httpwire.PlaintextRefused {
+		return errors.ErrConfigurationError.WithMessage("a server without TLS would refuse every message: use StartTLS or set Plaintext")
+	}
 	return ns.httpServer.ListenAndServe()
+}
+
+// StartTLS starts the server with the certificate and key in these PEM files.
+func (ns *NetworkServer) StartTLS(certFile, keyFile string) error {
+	return ns.httpServer.ListenAndServeTLS(certFile, keyFile)
 }
 
 // Stop gracefully stops the HTTP server.

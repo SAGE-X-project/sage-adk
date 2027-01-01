@@ -44,10 +44,10 @@ func main() {
 
 	// Get configuration from environment
 	network := getEnvOrDefault("SAGE_NETWORK", "sepolia")
-	did := getEnvOrDefault("SAGE_DID", "did:sage:sepolia:0x123456789abcdef")
+	did := getEnvOrDefault("SAGE_DID", "did:sage:ethereum:my-agent")
 	rpcEndpoint := getEnvOrDefault("SAGE_RPC_ENDPOINT", "https://eth-sepolia.g.alchemy.com/v2/your-api-key")
 	contractAddress := getEnvOrDefault("SAGE_CONTRACT_ADDRESS", "0x0000000000000000000000000000000000000000")
-	privateKeyPath := getEnvOrDefault("SAGE_PRIVATE_KEY_PATH", "./keys/agent.pem")
+	privateKeyPath := getEnvOrDefault("SAGE_PRIVATE_KEY_PATH", "./keys")
 
 	// Create SAGE configuration
 	sageConfig := &config.SAGEConfig{

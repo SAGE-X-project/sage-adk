@@ -70,19 +70,44 @@ type A2AConfig struct {
 
 // SAGEConfig contains SAGE protocol and security settings.
 type SAGEConfig struct {
-	Enabled         bool          `json:"enabled" yaml:"enabled"`
-	Network         string        `json:"network" yaml:"network"`                   // "ethereum", "kaia", "sepolia", etc.
-	DID             string        `json:"did" yaml:"did"`
-	RPCEndpoint     string        `json:"rpc_endpoint" yaml:"rpc_endpoint"`         // RPC endpoint URL
-	ContractAddress string        `json:"contract_address" yaml:"contract_address"` // Smart contract address
-	PrivateKeyPath  string        `json:"private_key_path" yaml:"private_key_path"`
-	CacheEnabled    bool          `json:"cache_enabled" yaml:"cache_enabled"`
-	CacheTTL        time.Duration `json:"cache_ttl" yaml:"cache_ttl"`
+	Enabled bool `json:"enabled" yaml:"enabled"`
+
+	// Network is the one network whose registry decides which agents exist,
+	// such as "ethereum", "sepolia" or "local".
+	Network string `json:"network" yaml:"network"`
+
+	// DID is the DID of this agent, such as "did:sage:ethereum:my-agent". It
+	// names the chain and never the network.
+	DID string `json:"did" yaml:"did"`
+
+	// RPCEndpoint and RPCEndpoints are the URLs of the nodes that the registry
+	// is read from. There must be at least two, run by different operators, and
+	// all of them must give the same answer.
+	RPCEndpoint  string   `json:"rpc_endpoint" yaml:"rpc_endpoint"`
+	RPCEndpoints []string `json:"rpc_endpoints" yaml:"rpc_endpoints"`
+
+	// SingleTrustedNode allows RPCEndpoint to be the only node. Set it only for
+	// a node that you run yourself: that node alone then decides which agents
+	// exist and which keys they have.
+	SingleTrustedNode bool `json:"single_trusted_node" yaml:"single_trusted_node"`
+
+	// ContractAddress is the address of the agent registry.
+	ContractAddress string `json:"contract_address" yaml:"contract_address"`
+
+	// PrivateKeyPath is the directory of the encrypted key store that holds the
+	// signing key of DID. The passphrase is not a part of the configuration.
+	PrivateKeyPath string `json:"private_key_path" yaml:"private_key_path"`
+
+	CacheEnabled bool `json:"cache_enabled" yaml:"cache_enabled"`
+
+	// CacheTTL is how long the record of an agent is used before it is read
+	// again. The SAGE adapter takes at most one minute.
+	CacheTTL time.Duration `json:"cache_ttl" yaml:"cache_ttl"`
 }
 
 // LLMConfig contains LLM provider configuration.
 type LLMConfig struct {
-	Provider    string        `json:"provider" yaml:"provider"`       // "openai", "anthropic", "gemini"
+	Provider    string        `json:"provider" yaml:"provider"` // "openai", "anthropic", "gemini"
 	APIKey      string        `json:"api_key" yaml:"api_key"`
 	Model       string        `json:"model" yaml:"model"`
 	MaxTokens   int           `json:"max_tokens" yaml:"max_tokens"`

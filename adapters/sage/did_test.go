@@ -19,694 +19,184 @@ package sage
 
 import (
 	"context"
-	"crypto/ed25519"
+	stderrors "errors"
+	"io"
+	"log/slog"
+	"math/big"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
-	sageconfig "github.com/sage-x-project/sage-adk/adapters/sage/configmodel"
-	adkconfig "github.com/sage-x-project/sage-adk/config"
-	"github.com/sage-x-project/sage/pkg/agent/did"
+	"github.com/sage-x-project/sage/adapters/registry/ethereum"
+	"github.com/sage-x-project/sage/core"
+
+	"github.com/sage-x-project/sage-adk/config"
 )
 
-// mockResolver implements did.Resolver interface for testing
-type mockResolver struct {
-	resolveFunc           func(ctx context.Context, did did.AgentDID) (*did.AgentMetadata, error)
-	resolvePublicKeyFunc  func(ctx context.Context, did did.AgentDID) (interface{}, error)
-	resolveKEMKeyFunc     func(ctx context.Context, did did.AgentDID) (interface{}, error)
-	verifyMetadataFunc    func(ctx context.Context, did did.AgentDID, metadata *did.AgentMetadata) (*did.VerificationResult, error)
-	listAgentsByOwnerFunc func(ctx context.Context, ownerAddress string) ([]*did.AgentMetadata, error)
-	searchFunc            func(ctx context.Context, criteria did.SearchCriteria) ([]*did.AgentMetadata, error)
+// resolver returns the resolver that an agent with this configuration has.
+func (w *world) resolver(t *testing.T, edit func(*config.SAGEConfig)) (*DIDResolver, error) {
+	t.Helper()
+	c := w.config(alice, "keys")
+	if edit != nil {
+		edit(c)
+	}
+	cfg, err := FromADKConfig(c)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := newSettings(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		return nil, err
+	}
+	return newDIDResolver(cfg, w.clock, settings)
 }
 
-func (m *mockResolver) Resolve(ctx context.Context, agentDID did.AgentDID) (*did.AgentMetadata, error) {
-	if m.resolveFunc != nil {
-		return m.resolveFunc(ctx, agentDID)
+func TestDIDResolver(t *testing.T) {
+	w := newWorld(t)
+	w.register(bob, listing{signer: testSigner(t, "bob"), endpoint: "https://bob.example"})
+	w.register("did:sage:ethereum:gone", listing{signer: testSigner(t, "gone"), inactive: true})
+	r, err := w.resolver(t, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return nil, did.ErrDIDNotFound
+	ctx := context.Background()
+	agent, err := r.Resolve(ctx, "did:sage:eth:bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agent.DID().String() != bob || agent.Profile().Endpoint != "https://bob.example" {
+		t.Errorf("agent %v at %q", agent.DID(), agent.Profile().Endpoint)
+	}
+	key, err := r.ResolvePublicKey(ctx, bob)
+	if err != nil || string(key.Bytes()) != string(testSigner(t, "bob").Public().Bytes()) {
+		t.Errorf("key %v, %v", key, err)
+	}
+	capabilities, err := r.GetAgentCapabilities(ctx, bob)
+	if want := map[string]interface{}{"skills": []interface{}{"sum"}}; err != nil || !reflect.DeepEqual(capabilities, want) {
+		t.Errorf("capabilities %v, %v", capabilities, err)
+	}
+	if active, err := r.IsActive(ctx, bob); err != nil || !active {
+		t.Errorf("bob: active %v, %v", active, err)
+	}
+	if active, err := r.IsActive(ctx, "did:sage:ethereum:gone"); err != nil || active {
+		t.Errorf("gone: active %v, %v", active, err)
+	}
+	if n := w.lookups(); n != 2 {
+		t.Errorf("%d lookups for two agents", n)
+	}
+
+	for _, name := range []string{"did:sage:ethereum:nobody", "did:sage:ethereum:gone", "", "did:sage:bob", "did:sage:sepolia:bob", "did:sage:solana:bob"} {
+		if _, err := r.Resolve(ctx, name); err == nil {
+			t.Errorf("Resolve(%q) succeeds", name)
+		}
+		if key, err := r.ResolvePublicKey(ctx, name); err == nil || key != nil {
+			t.Errorf("ResolvePublicKey(%q) = %v", name, key)
+		}
+		if c, err := r.GetAgentCapabilities(ctx, name); err == nil || c != nil {
+			t.Errorf("GetAgentCapabilities(%q) = %v", name, c)
+		}
+	}
+	if active, err := r.IsActive(ctx, "did:sage:ethereum:nobody"); err == nil || active {
+		t.Errorf("nobody: active %v, %v", active, err)
+	}
 }
 
-func (m *mockResolver) ResolvePublicKey(ctx context.Context, agentDID did.AgentDID) (interface{}, error) {
-	if m.resolvePublicKeyFunc != nil {
-		return m.resolvePublicKeyFunc(ctx, agentDID)
-	}
-	return nil, did.ErrDIDNotFound
-}
-
-func (m *mockResolver) ResolveKEMKey(ctx context.Context, agentDID did.AgentDID) (interface{}, error) {
-	if m.resolveKEMKeyFunc != nil {
-		return m.resolveKEMKeyFunc(ctx, agentDID)
-	}
-	return nil, did.ErrDIDNotFound
-}
-
-func (m *mockResolver) VerifyMetadata(ctx context.Context, agentDID did.AgentDID, metadata *did.AgentMetadata) (*did.VerificationResult, error) {
-	if m.verifyMetadataFunc != nil {
-		return m.verifyMetadataFunc(ctx, agentDID, metadata)
-	}
-	return &did.VerificationResult{Valid: false}, nil
-}
-
-func (m *mockResolver) ListAgentsByOwner(ctx context.Context, ownerAddress string) ([]*did.AgentMetadata, error) {
-	if m.listAgentsByOwnerFunc != nil {
-		return m.listAgentsByOwnerFunc(ctx, ownerAddress)
-	}
-	return nil, nil
-}
-
-func (m *mockResolver) Search(ctx context.Context, criteria did.SearchCriteria) ([]*did.AgentMetadata, error) {
-	if m.searchFunc != nil {
-		return m.searchFunc(ctx, criteria)
-	}
-	return nil, nil
-}
-
-func createTestConfig(network string) *Config {
-	adkCfg := &adkconfig.SAGEConfig{
-		Enabled:         true,
-		Network:         network,
-		DID:             "did:sage:" + network + ":0x123",
-		RPCEndpoint:     "https://test.example.com",
-		ContractAddress: "0xABC",
-		PrivateKeyPath:  "/test/key.pem",
-		CacheTTL:        1 * time.Hour,
-	}
-
-	cfg, _ := FromADKConfig(adkCfg)
-	return cfg
-}
-
-func TestNewDIDResolver(t *testing.T) {
-	tests := []struct {
-		name    string
-		config  *Config
-		wantErr bool
-	}{
-		{
-			name:    "nil config",
-			config:  nil,
-			wantErr: true,
-		},
-		{
-			name: "invalid config - empty DID",
-			config: &Config{
-				Config: &sageconfig.Config{
-					DID: &sageconfig.DIDConfig{
-						Network: "ethereum",
-					},
-					Blockchain: &sageconfig.BlockchainConfig{
-						NetworkRPC: "https://test.example.com",
-					},
-					KeyStore: &sageconfig.KeyStoreConfig{
-						Directory: "/test",
-					},
-				},
-				LocalDID:       "",
-				PrivateKeyPath: "/test/key",
-			},
-			wantErr: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			resolver, err := NewDIDResolver(tt.config)
-
-			if (err != nil) != tt.wantErr {
-				t.Errorf("NewDIDResolver() error = %v, wantErr %v", err, tt.wantErr)
-				return
+// TestRevocationIsSeen: a record is used for at most a minute, or for the
+// shorter time of the configuration (E06-12).
+func TestRevocationIsSeen(t *testing.T) {
+	for name, c := range map[string]struct{ ttl, wait time.Duration }{
+		"default":             {0, 61 * time.Second},
+		"longer than allowed": {time.Hour, 61 * time.Second},
+		"shorter":             {10 * time.Second, 11 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.register(bob, listing{signer: testSigner(t, "bob")})
+			r, err := w.resolver(t, func(s *config.SAGEConfig) { s.CacheTTL = c.ttl })
+			if err != nil {
+				t.Fatal(err)
 			}
-
-			if !tt.wantErr && resolver == nil {
-				t.Error("NewDIDResolver() returned nil resolver")
+			if active, err := r.IsActive(context.Background(), bob); err != nil || !active {
+				t.Fatalf("active %v, %v", active, err)
+			}
+			w.register(bob, listing{signer: testSigner(t, "bob"), inactive: true})
+			w.clock.Advance(c.wait)
+			if active, err := r.IsActive(context.Background(), bob); err != nil || active {
+				t.Errorf("active %v, %v after %v", active, err, c.wait)
 			}
 		})
 	}
 }
 
-// Note: Testing actual NewDIDResolver with real networks requires live RPC endpoints.
-// Such tests should be integration tests and run separately with the integration build tag.
-
-func TestDIDResolver_Resolve(t *testing.T) {
-	pub, _, _ := ed25519.GenerateKey(nil)
-
-	tests := []struct {
-		name       string
-		did        string
-		mockResult *did.AgentMetadata
-		mockError  error
-		wantErr    bool
-	}{
-		{
-			name: "successful resolution",
-			did:  "did:sage:ethereum:0x123",
-			mockResult: &did.AgentMetadata{
-				DID:       "did:sage:ethereum:0x123",
-				Name:      "Test Agent",
-				PublicKey: pub,
-				IsActive:  true,
-			},
-			mockError: nil,
-			wantErr:   false,
-		},
-		{
-			name:       "DID not found",
-			did:        "did:sage:ethereum:0x999",
-			mockResult: nil,
-			mockError:  did.ErrDIDNotFound,
-			wantErr:    true,
-		},
-		{
-			name:       "empty DID",
-			did:        "",
-			mockResult: nil,
-			mockError:  nil,
-			wantErr:    true,
-		},
+// TestOneNetwork: one network, one registry, and nodes that agree (E06-07,
+// E06-12). Everything else is refused before a message is sent.
+func TestOneNetwork(t *testing.T) {
+	w := newWorld(t)
+	for name, edit := range map[string]func(*config.SAGEConfig){
+		"one node":                  func(c *config.SAGEConfig) { c.RPCEndpoints = nil },
+		"one node twice":            func(c *config.SAGEConfig) { c.RPCEndpoints = []string{c.RPCEndpoint} },
+		"trusted node of several":   func(c *config.SAGEConfig) { c.SingleTrustedNode = true },
+		"plain HTTP on the network": func(c *config.SAGEConfig) { c.RPCEndpoint = "http://node.example" },
+		"unknown network":           func(c *config.SAGEConfig) { c.Network = "sepolla" },
+		"Kaia":                      func(c *config.SAGEConfig) { c.Network = "kaia" },
+		"Kairos":                    func(c *config.SAGEConfig) { c.Network = "kairos" },
+		"no registry":               func(c *config.SAGEConfig) { c.ContractAddress = "" },
+		"registry is no address":    func(c *config.SAGEConfig) { c.ContractAddress = "0xABC" },
+		"wrong checksum":            func(c *config.SAGEConfig) { c.ContractAddress = strings.Replace(testRegistry, "5Fb", "5fb", 1) },
+		"superseded registry":       func(c *config.SAGEConfig) { c.ContractAddress = "0xc7ecf7ad6ee71cb0d94f0eb00f46f1ddf432a808" },
+	} {
+		if _, err := w.resolver(t, edit); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	if _, err := w.resolver(t, func(c *config.SAGEConfig) { c.RPCEndpoints, c.SingleTrustedNode = nil, true }); err != nil {
+		t.Errorf("a declared trusted node: %v", err)
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			mock := &mockResolver{
-				resolveFunc: func(ctx context.Context, agentDID did.AgentDID) (*did.AgentMetadata, error) {
-					if tt.mockError != nil {
-						return nil, tt.mockError
-					}
-					return tt.mockResult, nil
-				},
-			}
-
-			resolver := &DIDResolver{
-				resolver: mock,
-				config:   createTestConfig("ethereum"),
-			}
-
-			ctx := context.Background()
-			metadata, err := resolver.Resolve(ctx, tt.did)
-
-			if (err != nil) != tt.wantErr {
-				t.Errorf("Resolve() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-
-			if !tt.wantErr && metadata == nil {
-				t.Error("Resolve() returned nil metadata")
-			}
-
-			if !tt.wantErr && metadata != nil {
-				if metadata.DID != tt.mockResult.DID {
-					t.Errorf("Resolve() DID = %s, want %s", metadata.DID, tt.mockResult.DID)
-				}
-			}
-		})
+	w.register(bob, listing{signer: testSigner(t, "bob")})
+	for name, edit := range map[string]func(*config.SAGEConfig){
+		"nodes of another network": func(c *config.SAGEConfig) { c.Network = "sepolia" },
+		"another contract":         func(c *config.SAGEConfig) { c.ContractAddress = "0x0123456789012345678901234567890123456789" },
+	} {
+		r, err := w.resolver(t, edit)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if _, _, err := r.Resolver().Resolve(context.Background(), mustDID(t, bob)); !stderrors.Is(err, ethereum.ErrNetwork) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, err := r.Resolve(context.Background(), bob); !stderrors.Is(err, core.ErrAuthentication) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
-func TestDIDResolver_ResolvePublicKey(t *testing.T) {
-	pub, _, _ := ed25519.GenerateKey(nil)
-
-	tests := []struct {
-		name      string
-		did       string
-		mockKey   interface{}
-		mockError error
-		wantErr   bool
-	}{
-		{
-			name:      "successful resolution",
-			did:       "did:sage:ethereum:0x123",
-			mockKey:   pub,
-			mockError: nil,
-			wantErr:   false,
-		},
-		{
-			name:      "DID not found",
-			did:       "did:sage:ethereum:0x999",
-			mockKey:   nil,
-			mockError: did.ErrDIDNotFound,
-			wantErr:   true,
-		},
-		{
-			name:      "empty DID",
-			did:       "",
-			mockKey:   nil,
-			mockError: nil,
-			wantErr:   true,
-		},
+// TestConfigNamesOneNetwork: a Config that a host fills in itself has the
+// network and the registry in two places each.
+func TestConfigNamesOneNetwork(t *testing.T) {
+	w := newWorld(t)
+	for name, edit := range map[string]func(*Config){
+		"chain of another network": func(c *Config) { c.Blockchain.ChainID = big.NewInt(1) },
+		"chain out of range":       func(c *Config) { c.Blockchain.ChainID = new(big.Int).Lsh(big.NewInt(1), 64) },
+		"another registry":         func(c *Config) { c.DID.RegistryAddress = "0x0123456789012345678901234567890123456789" },
+		"no registry for the DID":  func(c *Config) { c.DID.RegistryAddress = "" },
+		"nothing":                  func(c *Config) { c.Config = nil },
+	} {
+		cfg, err := FromADKConfig(w.config(alice, "keys"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewDIDResolver(cfg); err != nil {
+			t.Fatalf("the unchanged configuration: %v", err)
+		}
+		edit(cfg)
+		if _, err := NewDIDResolver(cfg); err == nil {
+			t.Errorf("%s accepted", name)
+		}
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			mock := &mockResolver{
-				resolvePublicKeyFunc: func(ctx context.Context, agentDID did.AgentDID) (interface{}, error) {
-					if tt.mockError != nil {
-						return nil, tt.mockError
-					}
-					return tt.mockKey, nil
-				},
-			}
-
-			resolver := &DIDResolver{
-				resolver: mock,
-				config:   createTestConfig("ethereum"),
-			}
-
-			ctx := context.Background()
-			key, err := resolver.ResolvePublicKey(ctx, tt.did)
-
-			if (err != nil) != tt.wantErr {
-				t.Errorf("ResolvePublicKey() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-
-			if !tt.wantErr && key == nil {
-				t.Error("ResolvePublicKey() returned nil key")
-			}
-		})
+	if _, err := NewDIDResolver(nil); err == nil {
+		t.Error("no configuration accepted")
 	}
 }
-
-func TestDIDResolver_VerifyMetadata(t *testing.T) {
-	pub, _, _ := ed25519.GenerateKey(nil)
-
-	validMetadata := &did.AgentMetadata{
-		DID:       "did:sage:ethereum:0x123",
-		Name:      "Test Agent",
-		PublicKey: pub,
-		IsActive:  true,
-	}
-
-	tests := []struct {
-		name       string
-		did        string
-		metadata   *did.AgentMetadata
-		mockResult *did.VerificationResult
-		mockError  error
-		wantErr    bool
-		wantValid  bool
-	}{
-		{
-			name:     "valid metadata",
-			did:      "did:sage:ethereum:0x123",
-			metadata: validMetadata,
-			mockResult: &did.VerificationResult{
-				Valid:      true,
-				Agent:      validMetadata,
-				VerifiedAt: time.Now(),
-			},
-			mockError: nil,
-			wantErr:   false,
-			wantValid: true,
-		},
-		{
-			name:     "invalid metadata",
-			did:      "did:sage:ethereum:0x123",
-			metadata: validMetadata,
-			mockResult: &did.VerificationResult{
-				Valid: false,
-				Error: "metadata mismatch",
-			},
-			mockError: nil,
-			wantErr:   false,
-			wantValid: false,
-		},
-		{
-			name:       "empty DID",
-			did:        "",
-			metadata:   validMetadata,
-			mockResult: nil,
-			mockError:  nil,
-			wantErr:    true,
-		},
-		{
-			name:       "nil metadata",
-			did:        "did:sage:ethereum:0x123",
-			metadata:   nil,
-			mockResult: nil,
-			mockError:  nil,
-			wantErr:    true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			mock := &mockResolver{
-				verifyMetadataFunc: func(ctx context.Context, agentDID did.AgentDID, metadata *did.AgentMetadata) (*did.VerificationResult, error) {
-					if tt.mockError != nil {
-						return nil, tt.mockError
-					}
-					return tt.mockResult, nil
-				},
-			}
-
-			resolver := &DIDResolver{
-				resolver: mock,
-				config:   createTestConfig("ethereum"),
-			}
-
-			ctx := context.Background()
-			result, err := resolver.VerifyMetadata(ctx, tt.did, tt.metadata)
-
-			if (err != nil) != tt.wantErr {
-				t.Errorf("VerifyMetadata() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-
-			if !tt.wantErr && result.Valid != tt.wantValid {
-				t.Errorf("VerifyMetadata() valid = %v, want %v", result.Valid, tt.wantValid)
-			}
-		})
-	}
-}
-
-func TestDIDResolver_ListAgentsByOwner(t *testing.T) {
-	pub, _, _ := ed25519.GenerateKey(nil)
-
-	agents := []*did.AgentMetadata{
-		{
-			DID:       "did:sage:ethereum:0x123",
-			Name:      "Agent 1",
-			PublicKey: pub,
-			IsActive:  true,
-		},
-		{
-			DID:       "did:sage:ethereum:0x456",
-			Name:      "Agent 2",
-			PublicKey: pub,
-			IsActive:  true,
-		},
-	}
-
-	tests := []struct {
-		name         string
-		ownerAddress string
-		mockAgents   []*did.AgentMetadata
-		mockError    error
-		wantErr      bool
-		wantCount    int
-	}{
-		{
-			name:         "successful list",
-			ownerAddress: "0xowner123",
-			mockAgents:   agents,
-			mockError:    nil,
-			wantErr:      false,
-			wantCount:    2,
-		},
-		{
-			name:         "no agents found",
-			ownerAddress: "0xowner999",
-			mockAgents:   []*did.AgentMetadata{},
-			mockError:    nil,
-			wantErr:      false,
-			wantCount:    0,
-		},
-		{
-			name:         "empty owner address",
-			ownerAddress: "",
-			mockAgents:   nil,
-			mockError:    nil,
-			wantErr:      true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			mock := &mockResolver{
-				listAgentsByOwnerFunc: func(ctx context.Context, ownerAddress string) ([]*did.AgentMetadata, error) {
-					if tt.mockError != nil {
-						return nil, tt.mockError
-					}
-					return tt.mockAgents, nil
-				},
-			}
-
-			resolver := &DIDResolver{
-				resolver: mock,
-				config:   createTestConfig("ethereum"),
-			}
-
-			ctx := context.Background()
-			result, err := resolver.ListAgentsByOwner(ctx, tt.ownerAddress)
-
-			if (err != nil) != tt.wantErr {
-				t.Errorf("ListAgentsByOwner() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-
-			if !tt.wantErr && len(result) != tt.wantCount {
-				t.Errorf("ListAgentsByOwner() count = %d, want %d", len(result), tt.wantCount)
-			}
-		})
-	}
-}
-
-func TestDIDResolver_Search(t *testing.T) {
-	pub, _, _ := ed25519.GenerateKey(nil)
-
-	agents := []*did.AgentMetadata{
-		{
-			DID:       "did:sage:ethereum:0x123",
-			Name:      "Test Agent",
-			PublicKey: pub,
-			IsActive:  true,
-		},
-	}
-
-	tests := []struct {
-		name       string
-		criteria   did.SearchCriteria
-		mockAgents []*did.AgentMetadata
-		mockError  error
-		wantErr    bool
-		wantCount  int
-	}{
-		{
-			name: "successful search",
-			criteria: did.SearchCriteria{
-				Name:       "Test",
-				ActiveOnly: true,
-				Limit:      10,
-			},
-			mockAgents: agents,
-			mockError:  nil,
-			wantErr:    false,
-			wantCount:  1,
-		},
-		{
-			name: "no results",
-			criteria: did.SearchCriteria{
-				Name:  "Nonexistent",
-				Limit: 10,
-			},
-			mockAgents: []*did.AgentMetadata{},
-			mockError:  nil,
-			wantErr:    false,
-			wantCount:  0,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			mock := &mockResolver{
-				searchFunc: func(ctx context.Context, criteria did.SearchCriteria) ([]*did.AgentMetadata, error) {
-					if tt.mockError != nil {
-						return nil, tt.mockError
-					}
-					return tt.mockAgents, nil
-				},
-			}
-
-			resolver := &DIDResolver{
-				resolver: mock,
-				config:   createTestConfig("ethereum"),
-			}
-
-			ctx := context.Background()
-			result, err := resolver.Search(ctx, tt.criteria)
-
-			if (err != nil) != tt.wantErr {
-				t.Errorf("Search() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-
-			if !tt.wantErr && len(result) != tt.wantCount {
-				t.Errorf("Search() count = %d, want %d", len(result), tt.wantCount)
-			}
-		})
-	}
-}
-
-func TestDIDResolver_IsActive(t *testing.T) {
-	pub, _, _ := ed25519.GenerateKey(nil)
-
-	tests := []struct {
-		name       string
-		did        string
-		mockActive bool
-		mockError  error
-		wantErr    bool
-		wantActive bool
-	}{
-		{
-			name:       "active agent",
-			did:        "did:sage:ethereum:0x123",
-			mockActive: true,
-			mockError:  nil,
-			wantErr:    false,
-			wantActive: true,
-		},
-		{
-			name:       "inactive agent",
-			did:        "did:sage:ethereum:0x456",
-			mockActive: false,
-			mockError:  nil,
-			wantErr:    false,
-			wantActive: false,
-		},
-		{
-			name:       "DID not found",
-			did:        "did:sage:ethereum:0x999",
-			mockActive: false,
-			mockError:  did.ErrDIDNotFound,
-			wantErr:    true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			mock := &mockResolver{
-				resolveFunc: func(ctx context.Context, agentDID did.AgentDID) (*did.AgentMetadata, error) {
-					if tt.mockError != nil {
-						return nil, tt.mockError
-					}
-					return &did.AgentMetadata{
-						DID:       agentDID,
-						PublicKey: pub,
-						IsActive:  tt.mockActive,
-					}, nil
-				},
-			}
-
-			resolver := &DIDResolver{
-				resolver: mock,
-				config:   createTestConfig("ethereum"),
-			}
-
-			ctx := context.Background()
-			isActive, err := resolver.IsActive(ctx, tt.did)
-
-			if (err != nil) != tt.wantErr {
-				t.Errorf("IsActive() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-
-			if !tt.wantErr && isActive != tt.wantActive {
-				t.Errorf("IsActive() = %v, want %v", isActive, tt.wantActive)
-			}
-		})
-	}
-}
-
-func TestDIDResolver_GetAgentCapabilities(t *testing.T) {
-	pub, _, _ := ed25519.GenerateKey(nil)
-
-	capabilities := map[string]interface{}{
-		"messaging": true,
-		"payments":  false,
-	}
-
-	tests := []struct {
-		name             string
-		did              string
-		mockCapabilities map[string]interface{}
-		mockError        error
-		wantErr          bool
-	}{
-		{
-			name:             "successful retrieval",
-			did:              "did:sage:ethereum:0x123",
-			mockCapabilities: capabilities,
-			mockError:        nil,
-			wantErr:          false,
-		},
-		{
-			name:             "DID not found",
-			did:              "did:sage:ethereum:0x999",
-			mockCapabilities: nil,
-			mockError:        did.ErrDIDNotFound,
-			wantErr:          true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			mock := &mockResolver{
-				resolveFunc: func(ctx context.Context, agentDID did.AgentDID) (*did.AgentMetadata, error) {
-					if tt.mockError != nil {
-						return nil, tt.mockError
-					}
-					return &did.AgentMetadata{
-						DID:          agentDID,
-						PublicKey:    pub,
-						IsActive:     true,
-						Capabilities: tt.mockCapabilities,
-					}, nil
-				},
-			}
-
-			resolver := &DIDResolver{
-				resolver: mock,
-				config:   createTestConfig("ethereum"),
-			}
-
-			ctx := context.Background()
-			caps, err := resolver.GetAgentCapabilities(ctx, tt.did)
-
-			if (err != nil) != tt.wantErr {
-				t.Errorf("GetAgentCapabilities() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-
-			if !tt.wantErr && len(caps) != len(tt.mockCapabilities) {
-				t.Errorf("GetAgentCapabilities() count = %d, want %d", len(caps), len(tt.mockCapabilities))
-			}
-		})
-	}
-}
-
-func TestNewMultiChainDIDResolver(t *testing.T) {
-	tests := []struct {
-		name    string
-		configs map[string]*Config
-		wantErr bool
-	}{
-		{
-			name:    "empty configs",
-			configs: map[string]*Config{},
-			wantErr: true,
-		},
-		{
-			name:    "nil configs",
-			configs: nil,
-			wantErr: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			resolver, err := NewMultiChainDIDResolver(tt.configs)
-
-			if (err != nil) != tt.wantErr {
-				t.Errorf("NewMultiChainDIDResolver() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-
-			if !tt.wantErr && resolver == nil {
-				t.Error("NewMultiChainDIDResolver() returned nil resolver")
-			}
-		})
-	}
-}
-
-// Note: Testing actual NewMultiChainDIDResolver with real networks requires live RPC endpoints.
-// Such tests should be integration tests and run separately with the integration build tag.

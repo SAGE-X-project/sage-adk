@@ -3,9 +3,10 @@
 package consumer_test
 
 import (
+	"bytes"
 	"context"
-	"crypto/ed25519"
 	"net/http/httptest"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,38 +17,25 @@ import (
 	"github.com/sage-x-project/sage-adk/builder"
 	"github.com/sage-x-project/sage-adk/core/agent"
 	"github.com/sage-x-project/sage-adk/pkg/types"
-	"github.com/sage-x-project/sage/pkg/agent/crypto"
+	"github.com/sage-x-project/sage/core/secret"
 )
 
 func TestPublicKeyAndAgentAPIs(t *testing.T) {
-	km := sage.NewKeyManager()
-	key, err := km.Generate()
+	km, err := sage.NewKeyManager(filepath.Join(t.TempDir(), "keys"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, format := range []crypto.KeyFormat{crypto.KeyFormatPEM, crypto.KeyFormatJWK} {
-		t.Run(string(format), func(t *testing.T) {
-			data, err := km.ExportKeyPair(key, format)
-			if err != nil {
-				t.Fatal(err)
-			}
-			imported, err := km.ImportKeyPair(data, format)
-			if err != nil {
-				t.Fatal(err)
-			}
-			private, err := km.ExtractEd25519PrivateKey(imported)
-			if err != nil {
-				t.Fatal(err)
-			}
-			public, err := km.ExtractEd25519PublicKey(key)
-			if err != nil {
-				t.Fatal(err)
-			}
-			body := []byte("inert compatibility fixture")
-			if !ed25519.Verify(public, body, ed25519.Sign(private, body)) {
-				t.Fatal("key roundtrip changed the key")
-			}
-		})
+	passphrase := secret.From([]byte("fixed passphrase"))
+	public, err := km.Generate("did:sage:ethereum:consumer", passphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := km.Signer("did:sage:ethereum:consumer", passphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(signer.Public().Bytes(), public.Bytes()) {
+		t.Fatal("key store changed the key")
 	}
 	cfg := &sage.Config{Config: &configmodel.Config{Environment: "development"}}
 	if cfg.Environment != "development" {

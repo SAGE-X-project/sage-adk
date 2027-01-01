@@ -110,15 +110,8 @@ func (sm *SigningManager) createSignatureBase(message interface{}) (string, erro
 
 	// Check if message has a Signature field and create a copy without it
 	switch v := message.(type) {
-	case *types.Message:
-		// Create a copy without signature for types.Message
-		copy := *v
-		if copy.Security != nil {
-			securityCopy := *copy.Security
-			securityCopy.Signature = nil
-			copy.Security = &securityCopy
-		}
-		messageToSign = copy
+	case *types.Message, types.Message:
+		return "", errors.ErrNotImplemented.WithMessage("messages are signed by the Adapter only")
 	case *HandshakeRequest:
 		// Create a copy without signature
 		copy := *v

@@ -377,3 +377,20 @@ func TestSigningManager_SignHandshakeMessages(t *testing.T) {
 }
 
 // ================== RFC 9421 Tests ==================
+
+func TestSigningManagerRefusesMessages(t *testing.T) {
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sm := NewSigningManager()
+	msg := text("x")
+	for _, m := range []interface{}{msg, *msg} {
+		if _, err := sm.SignMessage(m, key, "key-1"); err == nil {
+			t.Errorf("%T signed in the old format", m)
+		}
+		if err := sm.VerifySignature(m, &SignatureEnvelope{}, key.Public().(ed25519.PublicKey)); err == nil {
+			t.Errorf("%T verified in the old format", m)
+		}
+	}
+}
