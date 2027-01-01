@@ -77,10 +77,15 @@ SAGE_ADK_SAGE_SINGLE_TRUSTED_NODE=false
 # Directory of the encrypted key store with the signing key of the agent.
 # The program passes the passphrase to sage.NewAdapter; it is not a setting.
 SAGE_ADK_SAGE_PRIVATE_KEY_PATH=./keys
+
+# Messages of one other agent within six minutes. More are refused.
+SAGE_ADK_SAGE_MAX_MESSAGES_PER_PEER=1000
 ```
 
 Signatures and replay protection have no setting, because they cannot be turned
-off. See the [SAGE adapter](../../adapters/sage/README.md).
+off. Encryption has none either, because SAGE signatures hide nothing:
+confidentiality comes from TLS. The loader refuses a `sage` section with a setting
+that it does not know, such as `encryption_enabled`. See the [SAGE adapter](../../adapters/sage/README.md).
 
 ### LLM Provider Configuration
 

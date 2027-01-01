@@ -109,52 +109,39 @@ func (p *A2AProtocol) SendMessage(ctx context.Context, msg *Message) (*Response,
 
 **Location**: `adapters/sage/`
 
-**Purpose**: Integrates SAGE security library for DID-based identity and message signatures.
+**Purpose**: Signs the messages of an agent and verifies those of other agents, as
+SAGE 0.9.0-draft.1.1 says.
 
 **Key Components**:
 
 ```go
-type SAGEProtocol struct {
-    a2a          *A2AProtocol      // Wraps A2A for messaging
-    didManager   *did.Manager      // DID management
-    verifier     *rfc9421.Verifier // Signature verification
-    handshake    *handshake.Client // Secure session establishment
-    sessionMgr   *session.Manager  // Session key management
-}
+// One agent: its DID, its signing key, and the registry it trusts.
+adapter, err := sage.NewAdapter(cfg, passphrase)
 
-func (p *SAGEProtocol) SendMessage(ctx context.Context, msg *Message) (*Response, error) {
-    // 1. Ensure session exists (perform handshake if needed)
-    sess, err := p.ensureSession(ctx, msg.RecipientDID)
-    if err != nil {
-        return nil, err
-    }
+// Send to one other agent. The signature covers the recipient.
+peer, err := adapter.Peer("did:sage:ethereum:other-agent", sage.PeerOptions{})
+reply, err := peer.Request(ctx, msg)
 
-    // 2. Sign message with RFC 9421
-    signature, err := p.signMessage(msg, sess)
-    if err != nil {
-        return nil, err
-    }
-
-    // 3. Attach signature to message
-    msg.Security = &SecurityOptions{
-        Mode:      SecurityModeSAGE,
-        Signature: &signature,
-        KeyID:     &sess.KeyID,
-        DID:       &p.didManager.MyDID,
-    }
-
-    // 4. Send via underlying A2A protocol
-    return p.a2a.SendMessage(ctx, msg)
-}
+// Receive. The handler gets verified messages only.
+server, err := sage.NewNetworkServer(adapter, sage.ServerConfig{
+    Addr: ":8443", Origin: "https://my-agent.example",
+}, handler)
 ```
 
 **Features**:
-- DID resolution from blockchain (Ethereum, Kaia)
-- RFC 9421 HTTP message signatures
-- HPKE-based handshake protocol
-- Session key management
-- Replay attack prevention (nonce cache)
-- Message encryption (ChaCha20-Poly1305)
+- Lookup of agents in one registry on Ethereum, read from several nodes that must
+  agree
+- RFC 9421 signature over the HTTP request and the answer, and a signature over the
+  message envelope
+- Replay protection: each nonce is accepted once
+- Limits on the work for senders that nobody has verified
+
+**What it does not do**: it encrypts nothing. Whoever reads the connection reads
+the messages, so agents talk over TLS, and a proxy that ends TLS reads them too.
+How agents carry encrypted session records to each other is not defined in this
+version of the specification.
+
+See the [SAGE adapter](../../adapters/sage/README.md).
 
 ## Message Format
 
@@ -177,30 +164,28 @@ func (p *SAGEProtocol) SendMessage(ctx context.Context, msg *Message) (*Response
 }
 ```
 
-### SAGE-Enhanced Message
+### SAGE Message
+
+The A2A message is the payload of a signed envelope, which goes to
+`POST /messages`. The envelope repeats its ID, context, task and role, and names
+the recipient. There is no signature inside of the message itself. The specification
+is the reference for the format.
+
+After the server has verified it, the handler gets the message with the agent that
+signed it:
 
 ```json
 {
-  "message_id": "msg-550e8400-e29b-41d4-a716-446655440000",
-  "context_id": "ctx-7c9e6679-7425-40de-944b-e07fc1f90ae7",
-  "role": "user",
-  "parts": [
-    {
-      "kind": "text",
-      "text": "What is the weather today?"
-    }
-  ],
-  "metadata": {
-    "timestamp": "2024-01-15T10:30:00Z"
-  },
   "security": {
     "mode": "sage",
-    "signature": "keyid=\"key-abc123\", algorithm=\"ed25519\", created=1705315800, signature=\"base64-encoded-signature\"",
-    "key_id": "key-abc123",
-    "did": "did:sage:ethereum:0x1234567890abcdef1234567890abcdef12345678"
+    "agentDid": "did:sage:ethereum:other-agent",
+    "timestamp": "2027-01-01T09:00:00Z"
   }
 }
 ```
+
+A message that brings security metadata of its own is refused. Nothing but the
+envelope says who signed it.
 
 ## Protocol Selection Logic
 
@@ -248,7 +233,7 @@ agent := adk.NewAgent("agent").
 agent := adk.NewAgent("agent").
     WithProtocol(adk.ProtocolSAGE).
     WithSAGE(sage.Options{
-        DID:     "did:sage:ethereum:0x...",
+        DID:     "did:sage:ethereum:my-agent",
         Network: sage.NetworkEthereum,
     }).
     Build()
@@ -264,149 +249,32 @@ agent := adk.NewAgent("agent").
 
 ### 1. DID-Based Identity
 
-**DID Format**: `did:sage:<network>:<address>`
+**DID Format**: `did:sage:ethereum:<name>`, such as `did:sage:ethereum:my-agent`.
+The DID names the chain. Which network of that chain counts is a setting, so the
+same DID can belong to different agents on the main network and on a test network.
 
-**Examples**:
-- `did:sage:ethereum:0x1234567890abcdef1234567890abcdef12345678`
-- `did:sage:kaia:0x9876543210fedcba9876543210fedcba98765432`
+**DID Resolution**: the key of an agent comes from the one registry of the
+configured network. The nodes that it is read from must all give the same answer.
+A record is used for at most one minute, and comes from a finalized block that is at
+most 30 minutes old.
 
-**DID Resolution**:
-```go
-// Resolve public key from blockchain
-publicKey, err := didManager.ResolvePublicKey(ctx, "did:sage:ethereum:0x...")
+### 2. Signatures
 
-// Verify agent is registered and active
-agentInfo, err := didManager.GetAgentInfo(ctx, did)
-```
+The HTTP signature (RFC 9421) covers the method, the address, the digest of the body
+and the DID of the sender. The answer is signed too, together with the request that
+it answers. The envelope in the body has a signature of its own over the message and
+its recipient. `core/httpwire` and `core/wire` of the sage library make and check
+both.
 
-### 2. RFC 9421 Message Signatures
+A server checks the size and form of a message, its age, the registry record of the
+sender, both signatures, the recipient and the nonce. A message that fails gets the
+same answer whatever the reason is, and the log has the reason.
 
-**Signature Components**:
-- `@method`: HTTP method (POST)
-- `@authority`: Target host
-- `@path`: Request path
-- `content-type`: Message content type
-- `content-digest`: SHA-256 digest of body
-- `date`: Timestamp
-- `x-agent-did`: Sender's DID
+### 3. Confidentiality
 
-**Signature Header**:
-```
-Signature: keyid="key-abc123", algorithm="ed25519", created=1705315800,
-           signature="MEUCIQDx7q...", nonce="random-nonce-xyz"
-```
-
-**Verification Process**:
-```go
-func (v *MessageVerifier) VerifyMessage(msg *Message) error {
-    // 1. Extract DID from message
-    did := msg.Security.DID
-
-    // 2. Resolve public key from blockchain
-    pubKey, err := v.didManager.ResolvePublicKey(ctx, *did)
-    if err != nil {
-        return fmt.Errorf("failed to resolve DID: %w", err)
-    }
-
-    // 3. Verify RFC 9421 signature
-    signature := msg.Security.Signature
-    if err := v.verifier.Verify(msg, *signature, pubKey); err != nil {
-        return fmt.Errorf("signature verification failed: %w", err)
-    }
-
-    // 4. Check nonce (replay protection)
-    if v.nonceCache.Exists(msg.Nonce) {
-        return errors.New("nonce already used (replay attack)")
-    }
-    v.nonceCache.Add(msg.Nonce, time.Now().Add(5*time.Minute))
-
-    return nil
-}
-```
-
-### 3. Handshake Protocol
-
-**4-Phase Handshake**:
-
-```
-Client Agent (A)                          Server Agent (B)
-     │                                         │
-     │  1. Invitation                          │
-     ├────────────────────────────────────────>│
-     │    - DID of A                           │
-     │    - Signed with A's key                │
-     │                                    ┌────▼────┐
-     │                                    │ Verify  │
-     │                                    │   DID   │
-     │                                    └────┬────┘
-     │  2. Response (Ephemeral Key B)          │
-     │<────────────────────────────────────────┤
-     │    - Encrypted with A's public key      │
-     │                                         │
-┌────▼────┐                                   │
-│ Decrypt │                                   │
-│ Key B   │                                   │
-└────┬────┘                                   │
-     │  3. Request (Ephemeral Key A)          │
-     ├────────────────────────────────────────>│
-     │    - Encrypted with B's public key      │
-     │                                    ┌────▼────┐
-     │                                    │ Decrypt │
-     │                                    │  Key A  │
-     │                                    └────┬────┘
-     │                                    ┌────▼────┐
-     │                                    │  HKDF   │
-     │                                    │ Derive  │
-     │                                    │ Session │
-     │                                    └────┬────┘
-     │  4. Complete                            │
-     │<────────────────────────────────────────┤
-     │    - Session established                │
-┌────▼────┐                              ┌────▼────┐
-│  HKDF   │                              │ Session │
-│ Derive  │                              │  Ready  │
-│ Session │                              └─────────┘
-└────┬────┘
-     │
-┌────▼────┐
-│ Session │
-│  Ready  │
-└─────────┘
-```
-
-**Session Keys**:
-```go
-type Session struct {
-    SessionID       string
-    KeyID           string
-    EncryptionKey   []byte  // ChaCha20-Poly1305
-    SigningKey      []byte  // HMAC-SHA256
-    PeerDID         string
-    CreatedAt       time.Time
-    ExpiresAt       time.Time
-}
-```
-
-### 4. Message Encryption
-
-**AEAD Encryption** (ChaCha20-Poly1305):
-
-```go
-func (s *Session) Encrypt(plaintext []byte) ([]byte, error) {
-    aead, err := chacha20poly1305.New(s.EncryptionKey)
-    if err != nil {
-        return nil, err
-    }
-
-    nonce := make([]byte, aead.NonceSize())
-    if _, err := rand.Read(nonce); err != nil {
-        return nil, err
-    }
-
-    ciphertext := aead.Seal(nonce, nonce, plaintext, nil)
-    return ciphertext, nil
-}
-```
+SAGE signatures hide nothing. Confidentiality comes from TLS. Messages without TLS
+are accepted only from a loopback address, or from a proxy that the operator
+declares.
 
 ## Protocol Comparison
 
@@ -414,87 +282,21 @@ func (s *Session) Encrypt(plaintext []byte) ([]byte, error) {
 |---------|-------------|---------------|
 | **Identity** | Agent name (string) | DID on blockchain |
 | **Authentication** | Optional API key | Required signature |
-| **Message Integrity** | HTTPS only | RFC 9421 signatures |
-| **Encryption** | TLS in transit | TLS + AEAD at rest |
+| **Message Integrity** | HTTPS only | Signatures over request, answer and message |
+| **Encryption** | TLS in transit | TLS in transit |
 | **Replay Protection** | None | Nonce cache |
 | **Key Management** | None | Blockchain registry |
 | **Latency** | ~10-50ms | ~100-200ms |
-| **Blockchain Dependency** | No | Yes (Ethereum/Kaia) |
+| **Blockchain Dependency** | No | Yes (Ethereum) |
 | **Use Case** | Internal agents | Cross-organization |
 
 ## Performance Optimization
 
-### 1. DID Resolution Caching
+### DID Resolution Caching
 
-```go
-type DIDCache struct {
-    cache map[string]*CacheEntry
-    mu    sync.RWMutex
-    ttl   time.Duration
-}
-
-type CacheEntry struct {
-    PublicKey []byte
-    ExpiresAt time.Time
-}
-
-func (c *DIDCache) Resolve(did string) ([]byte, error) {
-    c.mu.RLock()
-    entry, exists := c.cache[did]
-    c.mu.RUnlock()
-
-    if exists && time.Now().Before(entry.ExpiresAt) {
-        return entry.PublicKey, nil
-    }
-
-    // Cache miss: resolve from blockchain
-    pubKey, err := c.blockchain.ResolvePublicKey(did)
-    if err != nil {
-        return nil, err
-    }
-
-    c.mu.Lock()
-    c.cache[did] = &CacheEntry{
-        PublicKey: pubKey,
-        ExpiresAt: time.Now().Add(c.ttl),
-    }
-    c.mu.Unlock()
-
-    return pubKey, nil
-}
-```
-
-### 2. Session Reuse
-
-```go
-// Reuse session for multiple messages
-sess, err := agent.EstablishSession(ctx, peerDID)
-for i := 0; i < 100; i++ {
-    msg := adk.NewMessage("Hello " + strconv.Itoa(i))
-    resp, err := agent.SendMessage(ctx, msg, adk.WithSession(sess))
-}
-```
-
-### 3. Batch Verification
-
-```go
-// Verify multiple signatures in parallel
-func (v *Verifier) VerifyBatch(messages []*Message) ([]error, error) {
-    results := make([]error, len(messages))
-    var wg sync.WaitGroup
-
-    for i, msg := range messages {
-        wg.Add(1)
-        go func(idx int, m *Message) {
-            defer wg.Done()
-            results[idx] = v.VerifyMessage(m)
-        }(i, msg)
-    }
-
-    wg.Wait()
-    return results, nil
-}
-```
+The SAGE adapter keeps the registry records of agents for `CacheTTL`, and for at
+most one minute, so that a revoked key is not used for long. The cache cannot be
+turned off.
 
 ## Error Handling
 
@@ -511,29 +313,15 @@ var (
 var (
     ErrInvalidSignature = errors.New("invalid signature")
     ErrDIDNotResolved = errors.New("DID resolution failed")
-    ErrSessionExpired = errors.New("session expired")
     ErrReplayAttack = errors.New("nonce already used")
 )
 ```
 
-### Graceful Degradation
+### No Fallback
 
-```go
-// Fallback to A2A if SAGE unavailable
-func (s *ProtocolSelector) SelectWithFallback(msg *Message) Protocol {
-    if msg.Security != nil && msg.Security.Mode == SecurityModeSAGE {
-        // Try SAGE first
-        if s.sageProtocol.IsAvailable() {
-            return s.sageProtocol
-        }
-
-        // Fallback to A2A if blockchain unreachable
-        log.Warn("SAGE protocol unavailable, falling back to A2A")
-    }
-
-    return s.a2aProtocol
-}
-```
+A SAGE message that cannot be signed or verified fails, also when the registry is
+unreachable. It is never sent or accepted as an A2A message instead: an attacker
+could otherwise get an unsigned message accepted by disturbing the lookup.
 
 ## Testing
 

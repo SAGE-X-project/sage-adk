@@ -171,7 +171,8 @@ go run -tags examples ./examples/simple-agent/main.go
 **Features:**
 - Blockchain-based identity (DID)
 - Cryptographic message signing
-- End-to-end encryption
+- Confidentiality by TLS: signatures hide nothing, and this version has no
+  encryption between agents
 - On-chain public key verification
 - Audit trail via blockchain
 

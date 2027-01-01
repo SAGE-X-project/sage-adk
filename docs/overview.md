@@ -69,10 +69,10 @@ agent := adk.NewAgent("my-agent").
 - Streaming support (SSE)
 
 **SAGE Protocol** (Security Layer):
-- DID-based agent identity (Ethereum, Kaia blockchains)
-- RFC 9421 HTTP message signatures (Ed25519)
-- HPKE end-to-end encryption
+- DID-based agent identity (registry on Ethereum)
+- RFC 9421 HTTP message signatures
 - Replay attack prevention
+- No encryption of its own: signatures hide nothing, confidentiality comes from TLS
 
 **Protocol Selection**:
 ```go
@@ -132,24 +132,18 @@ WithStorage(storage.Postgres(dbConn))
 
 When SAGE mode is enabled:
 
-**DID Management**:
 ```go
-WithSAGE(sage.Options{
-    DID:     "did:sage:ethereum:0x...",
-    Network: sage.NetworkEthereum,
-    PrivateKey: privateKey,
-})
+adapter, err := sage.NewAdapter(&cfg.SAGE, passphrase)
+peer, err := adapter.Peer("did:sage:ethereum:other-agent", sage.PeerOptions{})
+reply, err := peer.Request(ctx, msg)
 ```
 
-**Message Signing & Verification**:
-- Automatic RFC 9421 signature generation
-- Signature verification on incoming messages
-- Public key resolution from blockchain
+- Every message and every answer is signed, and verified with the key that the
+  registry lists for the agent.
+- A message is accepted once, by the agent that it was signed for.
+- Messages are not encrypted by SAGE. Agents talk over TLS.
 
-**Handshake Protocol**:
-- 4-phase secure session establishment
-- Ephemeral key exchange (X25519)
-- Perfect forward secrecy
+See the [SAGE adapter](../adapters/sage/README.md).
 
 ## Architecture Layers
 
@@ -210,14 +204,7 @@ Client Agent                    Server Agent
 ```
 Client Agent                    Server Agent
      │                               │
-     │   1. Handshake Request        │
-     ├──────────────────────────────>│
-     │   (DID + Ephemeral Key)       │
-     │                               │
-     │   <── Handshake Response ─────┤
-     │   (Session Key Established)   │
-     │                               │
-     │   2. Signed Message           │
+     │   Signed Message, over TLS    │
      ├──────────────────────────────>│
      │   (RFC 9421 Signature)        │
      │                          ┌────▼────────┐
@@ -248,12 +235,13 @@ Messages include a security metadata field:
   },
   "security": {
     "mode": "sage",
-    "signature": "keyid=..., signature=...",
-    "key_id": "key-abc123",
-    "did": "did:sage:ethereum:0x..."
+    "agentDid": "did:sage:ethereum:other-agent"
   }
 }
 ```
+
+In a received message this field is only a claim. The SAGE adapter sets it itself
+after it has verified the signatures around the message.
 
 ADK automatically:
 1. Detects `security.mode` field in incoming messages
@@ -280,7 +268,7 @@ ADK automatically:
 
 ### 4. **Enterprise AI Assistant** (Full SAGE)
 - Blockchain-based access control
-- Encrypted communication
+- Encrypted connections (TLS)
 - Compliance requirements (SOC2, GDPR)
 
 ## Performance Characteristics
@@ -296,8 +284,7 @@ ADK automatically:
 - **Storage**: Redis + blockchain RPC required
 
 ### Optimization Tips
-- Cache DID → Public Key mappings (TTL: 1 hour)
-- Use session keys to avoid repeated handshakes
+- Keep the DID cache at its longest time, one minute
 - Batch blockchain queries when possible
 - Use Auto mode to mix protocols (80% A2A, 20% SAGE)
 

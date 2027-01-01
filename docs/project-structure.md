@@ -29,12 +29,13 @@ sage-adk/
 │   │   ├── converter.go          # Type conversions
 │   │   └── a2a_test.go
 │   ├── sage/                     # SAGE protocol integration
-│   │   ├── security.go           # SAGE security features
-│   │   ├── did.go                # DID management
-│   │   ├── handshake.go          # Handshake protocol
-│   │   ├── verifier.go           # RFC 9421 signature verification
-│   │   ├── session.go            # Session management
-│   │   └── sage_test.go
+│   │   ├── adapter.go            # One agent and its identity
+│   │   ├── peer.go               # Sending to one other agent
+│   │   ├── network.go            # Server for signed messages
+│   │   ├── limits.go             # Limits for unverified senders
+│   │   ├── message.go            # Messages in their signed envelopes
+│   │   ├── did.go                # Agents in the registry
+│   │   └── keys.go               # Encrypted key store
 │   └── llm/                      # LLM integrations
 │       ├── provider.go           # LLM Provider interface
 │       ├── openai.go             # OpenAI API

@@ -147,8 +147,8 @@ key, and the DID of the other agent:
 
 ```go
 adapter, err := sage.NewAdapter(cfg, passphrase)
-err = adapter.SetRemoteAgent("did:sage:ethereum:other-agent")
-reply, err := adapter.Request(ctx, message)
+peer, err := adapter.Peer("did:sage:ethereum:other-agent", sage.PeerOptions{})
+reply, err := peer.Request(ctx, message)
 ```
 
 See [sage-enabled-agent](../sage-enabled-agent/) for a complete program.

@@ -112,8 +112,8 @@ Choose how your agent communicates:
 When using SAGE mode:
 - **DID-based Identity**: Blockchain-registered agent identity
 - **Message Signatures**: RFC 9421 HTTP message signatures
-- **End-to-End Encryption**: HPKE-based secure channels
-- **Replay Protection**: Nonce-based attack prevention
+- **Confidentiality by TLS**: SAGE signatures hide nothing, and this version has no encryption of its own between agents
+- **Replay Protection**: Every message has a nonce and is accepted once
 
 ## 🛠️ Development Workflow
 
