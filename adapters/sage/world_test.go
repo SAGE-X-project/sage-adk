@@ -69,6 +69,14 @@ func (w *world) register(name string, l listing) {
 	}
 }
 
+func (w *world) unregister(name string) {
+	for _, n := range w.nodes {
+		n.mu.Lock()
+		delete(n.agents, name)
+		n.mu.Unlock()
+	}
+}
+
 func (w *world) lookups() int { return w.nodes[0].lookups() }
 
 // requests counts those to all nodes. One that fails can end the lookup before

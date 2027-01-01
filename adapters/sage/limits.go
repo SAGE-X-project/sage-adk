@@ -20,12 +20,14 @@ package sage
 import (
 	"context"
 	stderrors "errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/netip"
 	"sync"
 	"time"
 
+	"github.com/sage-x-project/sage/adapters/registry/ethereum"
 	"github.com/sage-x-project/sage/core"
 	"github.com/sage-x-project/sage/core/clock"
 	"github.com/sage-x-project/sage/core/did"
@@ -47,7 +49,8 @@ const (
 	// is used, the default limits allow 1200 lookups.
 	serverAgents = 2_000
 
-	// limitedAddresses bounds the memory for RequestsPerAddress.
+	// limitedAddresses bounds the memory for the limits of remote addresses. A
+	// server keeps at most twice as many.
 	limitedAddresses = 10_000
 
 	// quietTime is how long the log does not repeat that a limit is reached.
@@ -73,16 +76,27 @@ type Limits struct {
 	RequestsPerAddress int
 
 	// LookupsPerSecond bounds the registry lookups, with twice as many at once.
-	// It holds on its own for the agents that have sent a verified message since
-	// the start, and for all others. So agents that nobody knows cannot take
-	// the lookups of the peers, but they can keep a new peer waiting. An agent
-	// is looked up at most once in the time that its record is used, which is
-	// a minute, so a server with more than 600 active peers needs more.
+	// It holds on its own for the agents that the server knows, which have sent
+	// a verified message since the start, and for all others. So agents that
+	// nobody knows cannot take the lookups of the peers. An agent is looked up at
+	// most once in the time that its record is used, which is a minute, so a
+	// server with more than 600 active peers needs more.
+	//
+	// Of the lookups for agents that it does not know, a remote address may use a
+	// quarter. A lookup does not count for the address any more when the agent
+	// has sent a verified message. Requests without a limit in
+	// RequestsPerAddress do not have this one either.
 	LookupsPerSecond int
 
 	// ConcurrentLookups bounds, in the same way, how many lookups run at the
-	// same time.
+	// same time. A remote address may use half of them.
 	ConcurrentLookups int
+}
+
+// ofAddress returns the part of LookupsPerSecond and ConcurrentLookups that one
+// remote address may use for agents that the server does not know.
+func (l Limits) ofAddress() (rate, slots int) {
+	return max(1, l.LookupsPerSecond/4), max(1, l.ConcurrentLookups/2)
 }
 
 func (l Limits) withDefaults() (Limits, error) {
@@ -98,23 +112,20 @@ func (l Limits) withDefaults() (Limits, error) {
 	return l, nil
 }
 
-// bucket lets rate events happen each second, and twice as many at once.
+// bucket counts events. It is full when more of them happen than a rate allows
+// each second, and twice as many at once.
 type bucket struct {
 	used float64
 	at   time.Time
 	told time.Time // when the log last said that it is full
 }
 
-func (b *bucket) take(now time.Time, rate int) bool {
+func (b *bucket) full(now time.Time, rate int) bool {
 	if passed := now.Sub(b.at); passed > 0 {
 		b.used = max(0, b.used-passed.Seconds()*float64(rate))
 	}
 	b.at = now
-	if b.used+1 > float64(2*rate) {
-		return false
-	}
-	b.used++
-	return true
+	return b.used+1 > float64(2*rate)
 }
 
 // tell reports whether the log should say that the bucket is full.
@@ -146,6 +157,17 @@ type lookupPool struct {
 	running int
 }
 
+// refuse returns why there is no room for one more lookup, or nil.
+func (p *lookupPool) refuse(now time.Time, rate, slots int) error {
+	switch {
+	case p.running >= slots:
+		return errSlots
+	case p.full(now, rate):
+		return errRate
+	}
+	return nil
+}
+
 func newLookupLimit(agent httpwire.Config, limits Limits) *lookupLimit {
 	return &lookupLimit{
 		resolver: agent.Resolver, clock: agent.Clock, settings: agent.Settings, limits: limits, peers: map[string]struct{}{},
@@ -155,56 +177,86 @@ func newLookupLimit(agent httpwire.Config, limits Limits) *lookupLimit {
 // Resolve implements did.KeyResolver. The verifiers log only that it failed, so
 // it logs why.
 func (l *lookupLimit) Resolve(ctx context.Context, d did.DID) (did.Record, did.Observation, error) {
-	pool, tell, err := l.begin(d.String())
+	pools, tell, err := l.begin(requesterOf(ctx), d.String())
 	if err != nil {
 		if tell {
 			l.report(ctx, d, err)
 		}
 		return did.Record{}, did.Observation{}, err
 	}
-	defer l.end(pool)
+	defer l.end(pools)
 	record, seen, err := l.resolver.Resolve(ctx, d)
 	if err != nil {
 		l.report(ctx, d, err)
 	}
+	if stderrors.Is(err, ethereum.ErrNotFound) || stderrors.Is(err, ethereum.ErrRecord) {
+		l.forget(d)
+	}
 	return record, seen, err
 }
 
-func (l *lookupLimit) begin(agent string) (pool *lookupPool, tell bool, err error) {
+// begin takes a lookup out of every pool that has to pay for it. from can be nil.
+func (l *lookupLimit) begin(from *requester, agent string) (pools []*lookupPool, tell bool, err error) {
 	now, err := clock.Read(l.clock)
 	if err != nil {
 		return nil, true, err
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	pool = &l.other
 	if _, ok := l.peers[agent]; ok {
-		pool = &l.known
+		pools = []*lookupPool{&l.known}
+	} else {
+		pools = []*lookupPool{&l.other}
+		if from != nil {
+			rate, slots := l.limits.ofAddress()
+			if err := from.lookups.refuse(now, rate, slots); err != nil {
+				return nil, from.lookups.tell(now), fmt.Errorf("%w, from %s", err, from.network)
+			}
+			pools = append(pools, &from.lookups)
+		}
 	}
-	if pool.running >= l.limits.ConcurrentLookups {
-		return nil, pool.tell(now), errSlots
+	if err := pools[0].refuse(now, l.limits.LookupsPerSecond, l.limits.ConcurrentLookups); err != nil {
+		return nil, pools[0].tell(now), err
 	}
-	if !pool.take(now, l.limits.LookupsPerSecond) {
-		return nil, pool.tell(now), errRate
+	for _, p := range pools {
+		p.used++
+		p.running++
 	}
-	pool.running++
-	return pool, false, nil
+	return pools, false, nil
 }
 
-func (l *lookupLimit) end(pool *lookupPool) {
+func (l *lookupLimit) end(pools []*lookupPool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	pool.running--
+	for _, p := range pools {
+		p.running--
+	}
 }
 
-// remember makes the signer of a verified message a peer.
-func (l *lookupLimit) remember(signer did.DID) {
+// remember makes the signer of a verified message a peer. ctx is that of the
+// request. Its address gets the lookup of a new peer back, so that many agents
+// can share an address.
+func (l *lookupLimit) remember(ctx context.Context, signer did.DID) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if _, ok := l.peers[signer.String()]; ok {
+		return
+	}
+	if from := requesterOf(ctx); from != nil {
+		from.lookups.used = max(0, from.lookups.used-1)
+	}
 	if len(l.peers) >= serverAgents {
 		clear(l.peers) // who sends again is a peer again
 	}
 	l.peers[signer.String()] = struct{}{}
+}
+
+// forget ends that d is a peer. Nothing keeps a failed lookup, so anybody could
+// repeat that of an agent without a usable entry, at the cost of the peers.
+func (l *lookupLimit) forget(d did.DID) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.peers, d.String())
 }
 
 func (l *lookupLimit) report(ctx context.Context, d did.DID, err error) {
@@ -212,6 +264,23 @@ func (l *lookupLimit) report(ctx context.Context, d did.DID, err error) {
 		Outcome: obs.OutcomeDiagnostic, Stage: obs.StageResolve,
 		Subject: obs.Unverified(d.String()), Detail: obs.Unverified("registry lookup: " + explain(err).Error()),
 	})
+}
+
+// requester is what a server keeps about a remote address, or about the /64 of an
+// IPv6 address.
+type requester struct {
+	network  netip.Prefix
+	requests bucket     // guarded by addressLimit.mu
+	lookups  lookupPool // for agents that are no peers, guarded by lookupLimit.mu
+}
+
+// requesterKey is the key for the *requester of a request in its context.
+type requesterKey struct{}
+
+// requesterOf returns nil for a request from an address without a limit.
+func requesterOf(ctx context.Context) *requester {
+	s, _ := ctx.Value(requesterKey{}).(*requester)
+	return s
 }
 
 // addressLimit bounds the requests of each remote address before anything of
@@ -223,8 +292,11 @@ type addressLimit struct {
 	rate     int
 	all      bool // also requests from this machine
 
-	mu      sync.Mutex
-	senders map[netip.Prefix]*bucket
+	// Who sends stays in now, or moves there from before. When now is full, it
+	// takes the place of before. So an address is forgotten only when at least
+	// limitedAddresses others have come since its last request.
+	mu          sync.Mutex
+	now, before map[netip.Prefix]*requester
 }
 
 // limitAddresses returns next behind the limit, or next if there is none.
@@ -233,7 +305,7 @@ func limitAddresses(next http.Handler, agent httpwire.Config, limits Limits, pla
 	if rate < 0 || rate == 0 && plaintext == httpwire.PlaintextBehindProxy {
 		return next
 	}
-	l := &addressLimit{next: next, clock: agent.Clock, settings: agent.Settings, rate: rate, all: rate > 0, senders: map[netip.Prefix]*bucket{}}
+	l := &addressLimit{next: next, clock: agent.Clock, settings: agent.Settings, rate: rate, all: rate > 0, now: map[netip.Prefix]*requester{}}
 	if rate == 0 {
 		l.rate = DefaultRequestsPerAddress
 	}
@@ -241,8 +313,11 @@ func limitAddresses(next http.Handler, agent httpwire.Config, limits Limits, pla
 }
 
 func (l *addressLimit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	ok, tell := l.allow(r.RemoteAddr)
+	from, ok, tell := l.allow(r.RemoteAddr)
 	if ok {
+		if from != nil {
+			r = r.WithContext(context.WithValue(r.Context(), requesterKey{}, from))
+		}
 		l.next.ServeHTTP(w, r)
 		return
 	}
@@ -261,37 +336,57 @@ func (l *addressLimit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, wire.FailureBody) // an error means that the sender is gone
 }
 
-func (l *addressLimit) allow(remote string) (ok, tell bool) {
-	// Requests without an address, which only a handler of the host can make,
-	// share the limit of the zero prefix.
-	var sender netip.Prefix
-	if a, err := netip.ParseAddrPort(remote); err == nil {
-		addr := a.Addr().Unmap().WithZone("")
+// allow counts a request. from is nil if there is no limit for the address.
+func (l *addressLimit) allow(remote string) (from *requester, ok, tell bool) {
+	// Requests without an address, which only the host can make, share the limit
+	// of the zero prefix.
+	var network netip.Prefix
+	if addr, err := parseAddress(remote); err == nil {
 		if addr.IsLoopback() && !l.all {
-			return true, false
+			return nil, true, false
 		}
 		bits := addr.BitLen()
 		if addr.Is6() {
 			bits = 64
 		}
-		sender = netip.PrefixFrom(addr, bits).Masked()
+		network = netip.PrefixFrom(addr, bits).Masked()
 	}
 	now, err := clock.Read(l.clock)
 	if err != nil {
-		return false, true
+		return nil, false, true
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	b := l.senders[sender]
-	if b == nil {
-		if len(l.senders) >= limitedAddresses {
-			clear(l.senders) // the limits of the lookups hold without it
-		}
-		b = &bucket{}
-		l.senders[sender] = b
+	from = l.find(network)
+	if from.requests.full(now, l.rate) {
+		return from, false, from.requests.tell(now)
 	}
-	if b.take(now, l.rate) {
-		return true, false
+	from.requests.used++
+	return from, true, false
+}
+
+// parseAddress takes an address with a port, as net/http writes it, and one
+// without, as middleware does that reads it from a header of a proxy.
+func parseAddress(remote string) (netip.Addr, error) {
+	a, err := netip.ParseAddr(remote)
+	if with, e := netip.ParseAddrPort(remote); e == nil {
+		a, err = with.Addr(), nil
 	}
-	return false, b.tell(now)
+	return a.Unmap().WithZone(""), err
+}
+
+// find needs l.mu.
+func (l *addressLimit) find(network netip.Prefix) *requester {
+	if s := l.now[network]; s != nil {
+		return s
+	}
+	s := l.before[network]
+	if s == nil {
+		s = &requester{network: network}
+	}
+	if len(l.now) >= limitedAddresses {
+		l.before, l.now = l.now, map[netip.Prefix]*requester{}
+	}
+	l.now[network] = s
+	return s
 }

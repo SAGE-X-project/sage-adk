@@ -23,7 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Docker support
 - Makefile for common tasks
 - `sage.Limits` and `ServerConfig.Middleware`: a SAGE server bounds the requests of
-  an address and the registry lookups for senders that it does not know
+  an address and the registry lookups for senders that it does not know, of which one
+  address gets a part only
 - `SAGEConfig.MaxMessagesPerPeer`, `ServerConfig.HandlerTimeout`,
   `PeerOptions.Timeout` and `PeerOptions.RootCAs`
 

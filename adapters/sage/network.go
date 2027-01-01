@@ -92,7 +92,9 @@ type ServerConfig struct {
 	// Middleware, if not nil, wraps the handler of the whole server. It sees
 	// every request first, before anything in the body is read and before
 	// Limits, and can end it. It must pass on the method, the URL, the headers
-	// and the body as they are, since the sender signed them.
+	// and the body as they are, since the sender signed them. Behind a proxy it
+	// can set RemoteAddr to the address that the proxy names, for
+	// Limits.RequestsPerAddress.
 	Middleware func(http.Handler) http.Handler
 }
 
@@ -138,7 +140,7 @@ func NewNetworkServer(adapter *Adapter, cfg ServerConfig, handler MessageHandler
 	messages, err := httpwire.NewServer(agent, httpwire.ServerOptions{
 		Origin: cfg.Origin, Plaintext: cfg.Plaintext,
 		Handler: func(ctx context.Context, m wire.VerifiedMessage) (wire.Response, error) {
-			lookups.remember(m.Provenance().Signer())
+			lookups.remember(ctx, m.Provenance().Signer())
 			return deliver(ctx, m)
 		},
 	})

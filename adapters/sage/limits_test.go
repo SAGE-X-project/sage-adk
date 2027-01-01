@@ -19,6 +19,7 @@ package sage
 
 import (
 	"context"
+	"crypto/tls"
 	stderrors "errors"
 	"fmt"
 	"io"
@@ -100,33 +101,241 @@ func TestLookupLimit(t *testing.T) {
 	}
 }
 
+// flooded is a server that one remote address keeps busy with agents that are not
+// registered. The requests of the others come from addresses that the test
+// chooses, because a test has only loopback ones.
+type flooded struct {
+	away, w *world // of the senders, and of the server
+	origin  string
+	sent    int
+}
+
+const floodAddress = "203.0.113.9:1"
+
+func newFlooded(t *testing.T, limits Limits, address func(agent string) string) *flooded {
+	t.Helper()
+	f := &flooded{}
+	f.away, f.w = twins(t)
+	f.away.register(bob, listing{signer: testSigner(t, "bob")})
+	to := f.w.agent(t, bob)
+	f.w.clock.Advance(2 * time.Minute)
+	f.origin = serveWith(t, to, (&inbox{}).handle, ServerConfig{Limits: limits, Middleware: func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			r.TLS = &tls.ConnectionState{} // only a loopback address may do without
+			r.RemoteAddr = address(r.Header.Get("X-Sage-Did"))
+			next.ServeHTTP(rw, r)
+		})
+	}})
+	return f
+}
+
+// strangers sends n requests in the name of agents that nobody has heard of.
+func (f *flooded) strangers(t *testing.T, n int) {
+	t.Helper()
+	for range n {
+		f.sent++
+		f.as(t, fmt.Sprintf("did:sage:ethereum:m%d", f.sent))
+	}
+}
+
+// as sends a request in the name of an agent, without the key of that agent.
+func (f *flooded) as(t *testing.T, name string) {
+	t.Helper()
+	p := peer(t, f.away.adapterFor(t, name, testSigner(t, "mallory")), bob, f.origin)
+	m := wire.Message{ID: "x", Recipient: mustDID(t, bob), Role: "user", Payload: []byte("{}")}
+	if _, err := p.client.Send(context.Background(), f.origin, m); err == nil {
+		t.Errorf("a message that %s did not sign was accepted", name)
+	}
+}
+
+// TestFirstContacts: one address that sends as often as it may, each time as
+// another agent, does not keep agents away that write for the first time. Nor do
+// those keep each other away when they share an address.
+func TestFirstContacts(t *testing.T) {
+	for name, address := range map[string]func(i int) string{
+		"an address each": func(i int) string { return fmt.Sprintf("198.51.100.%d:1", i) },
+		"one address":     func(int) string { return "198.51.100.1:1" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFlooded(t, Limits{}, func(agent string) string {
+				var i int
+				if _, err := fmt.Sscanf(agent, "did:sage:ethereum:n%d", &i); err != nil {
+					return floodAddress
+				}
+				return address(i)
+			})
+			f.strangers(t, 2*DefaultRequestsPerAddress)
+			passed := 0
+			for i := range 20 { // five in a second
+				for range DefaultRequestsPerAddress / 5 {
+					f.w.clock.Advance(time.Second / DefaultRequestsPerAddress)
+					f.strangers(t, 1)
+				}
+				agent := fmt.Sprintf("did:sage:ethereum:n%d", i)
+				f.w.register(agent, listing{signer: testSigner(t, agent)})
+				if err := peer(t, f.away.adapterFor(t, agent, testSigner(t, agent)), bob, f.origin).SendMessage(context.Background(), text("x")); err == nil {
+					passed++
+				}
+			}
+			if passed != 20 {
+				t.Errorf("%d of 20 first contacts got through", passed)
+			}
+		})
+	}
+}
+
+// TestLookupsOfOneAddress: a quarter of the lookups in a second are for one
+// address, or for one /64, until the agents that it speaks for prove themselves.
+func TestLookupsOfOneAddress(t *testing.T) {
+	from := "[2001:db8:0:1::1]:1"
+	f := newFlooded(t, Limits{RequestsPerAddress: 1000, LookupsPerSecond: 12}, func(string) string { return from })
+	f.w.register(alice, listing{signer: testSigner(t, "alice")})
+	toBob := peer(t, f.away.agent(t, alice), bob, f.origin)
+	known := func() {
+		if err := toBob.SendMessage(context.Background(), text("x")); err != nil {
+			t.Error(err)
+		}
+	}
+	known()
+	f.w.clock.Advance(2 * time.Second)
+	lookups := func(n int) int {
+		before := f.w.lookups()
+		f.strangers(t, n)
+		return f.w.lookups() - before
+	}
+	if n := lookups(20); n != 6 {
+		t.Errorf("%d lookups at once for one address with a share of 3 in a second", n)
+	}
+	from = "[2001:db8:0:1:ffff::1]:1"
+	if n := lookups(5); n != 0 {
+		t.Errorf("%d more for another address of the /64", n)
+	}
+	known()
+	if n := lookups(5); n != 0 {
+		t.Errorf("%d more after a message of a known agent", n)
+	}
+	from = "[2001:db8:0:2::1]:1"
+	if n := lookups(20); n != 6 {
+		t.Errorf("%d for the next /64", n)
+	}
+	f.w.clock.Advance(time.Second)
+	if n := lookups(20); n != 3 {
+		t.Errorf("%d a second later", n)
+	}
+}
+
+// TestUnusableEntry: an agent that the server knows has the lookups of the known
+// ones until its entry in the registry is of no use. What a node does is not the
+// fault of the agent.
+func TestUnusableEntry(t *testing.T) {
+	for name, entry := range map[string]*listing{
+		"over a limit": {signer: testSigner(t, "carol"), endpoint: "https://carol.example/" + strings.Repeat("x", 3000)},
+		"not listed":   nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFlooded(t, Limits{RequestsPerAddress: 1000, LookupsPerSecond: 4}, func(agent string) string {
+				if agent == alice {
+					return "198.51.100.1:1"
+				}
+				return floodAddress
+			})
+			known, other := f.away.agent(t, alice), f.away.agent(t, carol)
+			f.w.register(alice, listing{signer: testSigner(t, "alice")})
+			f.w.register(carol, listing{signer: testSigner(t, "carol")})
+			for _, a := range []*Adapter{known, other} {
+				if err := peer(t, a, bob, f.origin).SendMessage(context.Background(), text("x")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.w.clock.Advance(61 * time.Second)
+			if entry != nil {
+				f.w.register(carol, *entry)
+			} else {
+				f.w.unregister(carol)
+			}
+			before := f.w.lookups()
+			for range 20 {
+				f.as(t, carol)
+			}
+			if n := f.w.lookups() - before; n != 3 {
+				t.Errorf("20 requests for an unusable entry caused %d lookups, one as a known agent and two as an unknown one", n)
+			}
+			if err := peer(t, known, bob, f.origin).SendMessage(context.Background(), text("x")); err != nil {
+				t.Errorf("the other known agent: %v", err)
+			}
+		})
+	}
+}
+
+// TestKnownAgents: who is one.
+func TestKnownAgents(t *testing.T) {
+	w := newWorld(t)
+	l := newLookupLimit(w.agent(t, bob).agent, Limits{LookupsPerSecond: 100, ConcurrentLookups: 1})
+	w.register(carol, listing{signer: testSigner(t, "carol")})
+	d := mustDID(t, carol)
+	lookup := func() error { _, _, err := l.Resolve(context.Background(), d); return err }
+	if err := lookup(); err != nil || len(l.peers) != 0 {
+		t.Errorf("a lookup makes an agent known: %v, %v", l.peers, err)
+	}
+	l.remember(context.Background(), d)
+	w.clock.Advance(61 * time.Second)
+	for _, n := range w.nodes {
+		n.mu.Lock()
+		n.down = true
+		n.mu.Unlock()
+	}
+	if err := lookup(); err == nil || len(l.peers) != 1 {
+		t.Errorf("a node that is down makes an agent unknown: %v, %v", l.peers, err)
+	}
+}
+
 // slowResolver answers after release is closed.
 type slowResolver struct {
 	started chan struct{}
 	release chan struct{}
 }
 
-func (r slowResolver) Resolve(context.Context, did.DID) (did.Record, did.Observation, error) {
-	r.started <- struct{}{}
+func (r slowResolver) Resolve(ctx context.Context, _ did.DID) (did.Record, did.Observation, error) {
+	select {
+	case r.started <- struct{}{}:
+	case <-ctx.Done(): // the test expected no lookup
+		return did.Record{}, did.Observation{}, ctx.Err()
+	}
 	<-r.release
 	return did.Record{}, did.Observation{}, stderrors.New("no such agent")
 }
 
+// TestConcurrentLookups: half of the lookups at the same time are for one address.
 func TestConcurrentLookups(t *testing.T) {
 	w := newWorld(t)
 	agent := w.agent(t, bob).agent
 	slow := slowResolver{started: make(chan struct{}), release: make(chan struct{})}
 	agent.Resolver = slow
-	l := newLookupLimit(agent, Limits{LookupsPerSecond: 100, ConcurrentLookups: 2})
-	l.remember(mustDID(t, alice))
-	lookup := func(name string) error { _, _, err := l.Resolve(context.Background(), mustDID(t, name)); return err }
+	l := newLookupLimit(agent, Limits{LookupsPerSecond: 100, ConcurrentLookups: 4})
+	l.remember(context.Background(), mustDID(t, alice))
+	from := func(s *requester) context.Context { return context.WithValue(context.Background(), requesterKey{}, s) }
+	lookupFrom := func(ctx context.Context, name string) error {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		_, _, err := l.Resolve(ctx, mustDID(t, name))
+		return err
+	}
+	lookup := func(name string) error { return lookupFrom(context.Background(), name) }
 	ended := make(chan error)
-	for i := range 2 {
-		go func() { ended <- lookup(fmt.Sprintf("did:sage:ethereum:m%d", i)) }()
-		<-slow.started
+	for s := range 2 {
+		ctx := from(&requester{})
+		for i := range 2 {
+			go func() { ended <- lookupFrom(ctx, fmt.Sprintf("did:sage:ethereum:m%d-%d", s, i)) }()
+			<-slow.started
+		}
+		if s == 0 {
+			if err := lookupFrom(ctx, carol); !stderrors.Is(err, errSlots) {
+				t.Errorf("a third lookup for one address: %v", err)
+			}
+		}
 	}
 	if err := lookup(carol); !stderrors.Is(err, errSlots) {
-		t.Errorf("a third lookup: %v", err)
+		t.Errorf("a fifth lookup: %v", err)
 	}
 	go func() { ended <- lookup(alice) }()
 	select {
@@ -135,7 +344,7 @@ func TestConcurrentLookups(t *testing.T) {
 		t.Fatalf("the lookup of a known agent: %v", err)
 	}
 	close(slow.release)
-	for range 3 {
+	for range 5 {
 		<-ended
 	}
 	go func() { ended <- lookup(carol) }()
@@ -149,7 +358,7 @@ func TestConcurrentLookups(t *testing.T) {
 func TestKnownAgentsAreBounded(t *testing.T) {
 	l := newLookupLimit(newWorld(t).agent(t, bob).agent, Limits{})
 	for i := range 3 * serverAgents {
-		l.remember(mustDID(t, fmt.Sprintf("did:sage:ethereum:m%d", i)))
+		l.remember(context.Background(), mustDID(t, fmt.Sprintf("did:sage:ethereum:m%d", i)))
 		if len(l.peers) > serverAgents {
 			t.Fatalf("%d agents", len(l.peers))
 		}
@@ -203,6 +412,13 @@ func TestAddressLimit(t *testing.T) {
 	if n := strings.Count(logged.String(), "too many requests"); n != 3 {
 		t.Errorf("%d lines in the log for 3 addresses", n)
 	}
+	// Middleware that takes the address from a proxy may leave the port out.
+	if send(h, "203.0.113.1") || send(h, "2001:db8:0:1::7") {
+		t.Error("an address without a port is another sender")
+	}
+	if n := passed(h, 9, "203.0.113.3"); n != 4 {
+		t.Errorf("without a port: %d passed", n)
+	}
 	w.clock.Advance(time.Second)
 	if n := passed(h, 9, "203.0.113.1:5"); n != 2 {
 		t.Errorf("a second later: %d passed", n)
@@ -232,16 +448,39 @@ func TestAddressLimit(t *testing.T) {
 	}
 }
 
+// TestAddressesAreBounded: many addresses do not take more memory, they do not
+// make the server forget who is over the limit, and they have a limit too.
 func TestAddressesAreBounded(t *testing.T) {
 	agent := newWorld(t).agent(t, bob).agent
-	l, ok := limitAddresses(nil, agent, Limits{}, httpwire.PlaintextRefused).(*addressLimit)
+	l, ok := limitAddresses(nil, agent, Limits{RequestsPerAddress: 2}, httpwire.PlaintextRefused).(*addressLimit)
 	if !ok {
 		t.Fatal("no limit by default")
 	}
-	for i := range 2*limitedAddresses + 1 {
-		l.allow(fmt.Sprintf("10.%d.%d.%d:5", i>>16, i>>8&255, i&255))
-		if len(l.senders) > limitedAddresses {
-			t.Fatalf("%d addresses", len(l.senders))
+	passed := func(n int, remote string) (sum int) {
+		for range n {
+			if _, ok, _ := l.allow(remote); ok {
+				sum++
+			}
+		}
+		return sum
+	}
+	if n := passed(9, "203.0.113.1:5"); n != 4 {
+		t.Fatalf("%d of 9 passed", n)
+	}
+	for i := range 3*limitedAddresses + 1 {
+		if passed(1, fmt.Sprintf("10.%d.%d.%d:5", i>>16, i>>8&255, i&255)) != 1 {
+			t.Fatalf("the first request of address %d was refused", i)
+		}
+		if n := len(l.now) + len(l.before); n > 2*limitedAddresses {
+			t.Fatalf("%d addresses", n)
+		}
+		if i%(limitedAddresses-1) == 0 && passed(1, "203.0.113.1:5") != 0 {
+			t.Fatalf("the limit of an address that is over it was forgotten after %d others", i)
+		}
+		if i%1000 == 0 {
+			if n := passed(9, fmt.Sprintf("[2001:db8:0:%x::1]:5", i/1000)); n != 4 {
+				t.Fatalf("after %d others, %d of 9 requests of a new address passed", i, n)
+			}
 		}
 	}
 }
