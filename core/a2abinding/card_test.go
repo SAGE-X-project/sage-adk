@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"github.com/sage-x-project/did-go/advanced/sage"
 	didgo "github.com/sage-x-project/did-go/did"
-	"github.com/sage-x-project/sage/pkg/agent/crypto/jcs"
+	"github.com/sage-x-project/sage-adk/internal/jcs"
 	"github.com/sage-x-project/sage/pkg/agent/registry010"
 	"testing"
 )
