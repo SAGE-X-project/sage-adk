@@ -154,6 +154,8 @@ func (b *Builder) WithA2AConfig(cfg *config.A2AConfig) *Builder {
 //	    RPCEndpoint:     "https://node-a.example",
 //	    RPCEndpoints:    []string{"https://node-b.example"},
 //	    ContractAddress: "0x...",
+//	    PrivateKeyPath:  "./keys", // directory of the key store
+//	    CacheEnabled:    true,     // the SAGE adapter refuses false
 //	})
 func (b *Builder) WithSAGEConfig(cfg *config.SAGEConfig) *Builder {
 	b.sageConfig = cfg

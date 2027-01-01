@@ -34,14 +34,17 @@ type Protocol interface {
 
 ### 2. Transparent Security Layer
 
-Security features are added transparently without changing core message handling:
+A handler is the same function for both protocols. Behind a `message.Router` or a
+`sage.NetworkServer`, `msg.Security.AgentDID` is the agent whose signature the SAGE
+adapter has verified. A message that nobody signed has none.
 
 ```go
-// Same code works for both protocols
-agent := adk.NewAgent("my-agent").
-    WithProtocol(adk.ProtocolAuto).  // Auto-detect
-    OnMessage(handleMessage).
-    Build()
+func handle(ctx context.Context, msg *types.Message) (*types.Message, error) {
+    if msg.Security != nil && msg.Security.AgentDID != "" {
+        log.Printf("signed by %s", msg.Security.AgentDID)
+    }
+    return answer(msg), nil
+}
 ```
 
 ### 3. Progressive Enhancement
@@ -49,15 +52,14 @@ agent := adk.NewAgent("my-agent").
 Start simple with A2A, add SAGE when needed:
 
 ```go
-// Development: A2A only
-WithProtocol(adk.ProtocolA2A)
+// A2A only: the builder makes the whole agent.
+agent, err := builder.NewAgent("my-agent").OnMessage(onMessage).Build()
 
-// Production: Add SAGE security
-WithProtocol(adk.ProtocolSAGE).
-WithSAGE(sage.Options{
-    DID: "did:sage:ethereum:0x...",
-    Network: sage.NetworkEthereum,
-})
+// SAGE: an adapter with the key of the agent, and a server for the handler.
+adapter, err := sage.NewAdapter(cfg, passphrase)
+server, err := sage.NewNetworkServer(adapter, sage.ServerConfig{
+    Addr: ":8443", Origin: "https://my-agent.example",
+}, handle)
 ```
 
 ## Protocol Implementations
@@ -189,61 +191,69 @@ envelope says who signed it.
 
 ## Protocol Selection Logic
 
-### Auto-Detection Algorithm
+### How a Message Gets Its Adapter
 
-```go
-type ProtocolSelector struct {
-    mode         ProtocolMode
-    a2aProtocol  *A2AProtocol
-    sageProtocol *SAGEProtocol
-}
+`message.Router` of `core/message` has one adapter for each protocol and one handler
+for both. Its mode says which adapter a message belongs to:
 
-func (s *ProtocolSelector) SelectProtocol(msg *Message) (Protocol, error) {
-    switch s.mode {
-    case ProtocolA2A:
-        // Force A2A mode
-        return s.a2aProtocol, nil
+| Mode | Adapter |
+|------|---------|
+| `protocol.ProtocolA2A` | always the A2A adapter |
+| `protocol.ProtocolSAGE` | always the SAGE adapter |
+| `protocol.ProtocolAuto` | the SAGE adapter if `msg.Security.Mode` is `sage`, otherwise the A2A adapter |
 
-    case ProtocolSAGE:
-        // Force SAGE mode
-        return s.sageProtocol, nil
-
-    case ProtocolAuto:
-        // Auto-detect from message
-        if msg.Security != nil && msg.Security.Mode == SecurityModeSAGE {
-            return s.sageProtocol, nil
-        }
-        return s.a2aProtocol, nil
-
-    default:
-        return nil, fmt.Errorf("unknown protocol mode: %v", s.mode)
-    }
-}
-```
+The choice proves nothing, because a sender can write anything into a message. In the
+SAGE mode, and in every mode for a message that names its signer, `Route` calls the
+handler only after the SAGE adapter has verified the message. The adapter verifies
+messages that arrive at its own `NetworkServer`, and no others.
 
 ### Configuration Options
 
+**A2A only.** The builder makes the agent, and no registry is needed:
+
 ```go
-// Option 1: A2A Only (fastest, no blockchain)
-agent := adk.NewAgent("agent").
-    WithProtocol(adk.ProtocolA2A).
-    Build()
-
-// Option 2: SAGE Only (most secure, requires blockchain)
-agent := adk.NewAgent("agent").
-    WithProtocol(adk.ProtocolSAGE).
-    WithSAGE(sage.Options{
-        DID:     "did:sage:ethereum:my-agent",
-        Network: sage.NetworkEthereum,
-    }).
-    Build()
-
-// Option 3: Auto-detect (flexible, recommended)
-agent := adk.NewAgent("agent").
-    WithProtocol(adk.ProtocolAuto).
-    WithSAGE(sage.Optional()).
+agent, err := builder.NewAgent("my-agent").
+    WithProtocol(protocol.ProtocolA2A).
+    OnMessage(onMessage).
     Build()
 ```
+
+**SAGE only.** An adapter has the identity of the agent, and a server gives the
+handler verified messages only:
+
+```go
+adapter, err := sage.NewAdapter(&config.SAGEConfig{
+    DID:             "did:sage:ethereum:my-agent",
+    Network:         "ethereum",
+    RPCEndpoint:     "https://node-a.example",
+    RPCEndpoints:    []string{"https://node-b.example"},
+    ContractAddress: "0x...",
+    PrivateKeyPath:  "./keys", // directory of the key store
+    CacheEnabled:    true,
+}, passphrase)
+
+server, err := sage.NewNetworkServer(adapter, sage.ServerConfig{
+    Addr: ":8443", Origin: "https://my-agent.example",
+}, handle)
+```
+
+**Both.** One router is the handler for the SAGE server, and the host gives the A2A
+messages to it as well:
+
+```go
+router := message.NewRouter(protocol.ProtocolAuto)
+err := router.RegisterAdapter(adapter)
+err = router.RegisterAdapter(a2aAdapter)
+router.SetHandler(handle)
+
+server, err := sage.NewNetworkServer(adapter, serverConfig, router.Route)
+```
+
+An agent that must not act on unsigned messages uses SAGE only. In the other two
+setups the handler also gets messages that nobody signed.
+
+`Build` returns `errors.ErrNotImplemented` for `ProtocolSAGE` and `ProtocolAuto`. The
+builder makes A2A agents only in this version.
 
 ## SAGE Security Features
 
