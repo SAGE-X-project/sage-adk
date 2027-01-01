@@ -24,13 +24,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Makefile for common tasks
 
 ### Changed
-- N/A (initial release)
+- **Breaking**: the SAGE adapter speaks SAGE 0.9.0-draft.1.1 (signed envelopes and
+  RFC 9421 over `POST /messages`) and refuses every message in an older format.
+  Both sides of a conversation have to be updated.
+- **Breaking**: `sage.NewAdapter` takes the passphrase of the key store, and fails
+  without a signing key, a registry and nodes to read it from
+- **Breaking**: `SAGEConfig.PrivateKeyPath` is the directory of an encrypted key
+  store. `sage-crypto import` takes over an existing PEM, JWK or hex key.
+- **Breaking**: the registry is read from two or more nodes that must agree
+  (`RPCEndpoints`), or from one that `SingleTrustedNode` declares as trusted
+- **Breaking**: `sage.NewNetworkServer` takes an adapter and a `ServerConfig`, and
+  its handler gets verified messages only
+- **Breaking**: `sage.KeyManager` and `sage.DIDResolver` use the types of the new
+  sage modules
+- **Breaking**: an unknown SAGE network is an error and no longer the local one
 
 ### Deprecated
 - N/A
 
 ### Removed
-- N/A
+- **Breaking**: `SignMessageRFC9421`, `VerifyMessageRFC9421`, `SigningManager`,
+  `TransportManager` and the other parts of the handshake with its own signature
+  format
+- **Breaking**: `sage.NetworkClient`. Use `Adapter.Request` or `Adapter.SendMessage`.
+- **Breaking**: `sage.NewMultiChainDIDResolver`, `VerifyMetadata`,
+  `ListAgentsByOwner` and `Search` of `sage.DIDResolver`, and the Kaia networks
+- **Breaking**: `WithKeyPair` and `WithKeyPath` of the builder, which had no effect
 
 ### Fixed
 - N/A
@@ -39,7 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SAGE protocol integration for secure communication
 - DID-based identity verification
 - RFC 9421 message signatures
-- End-to-end encryption support
+- Messages without a signature are neither sent nor accepted by the SAGE adapter
 
 ## [0.1.0] - TBD
 

@@ -37,9 +37,9 @@ A secure chatbot agent using the SAGE protocol with blockchain-based identity ve
 cd sage-agent
 export OPENAI_API_KEY="your-key"
 export SAGE_NETWORK="sepolia"
-export SAGE_DID="did:sage:sepolia:0x123..."
+export SAGE_DID="did:sage:ethereum:my-agent"
 export SAGE_RPC_ENDPOINT="https://eth-sepolia.example.com"
-export SAGE_PRIVATE_KEY_PATH="./keys/agent.pem"
+export SAGE_PRIVATE_KEY_PATH="./keys"
 go run -tags examples main.go
 ```
 
@@ -57,44 +57,38 @@ go run -tags examples main.go
 **Protocol**: SAGE (Low-Level)
 **Features**: Direct SAGE adapter usage, message signing, network layer
 
-Demonstrates low-level SAGE adapter API for secure agent communication with Ed25519 signatures.
+Two agents that exchange a signed message and a signed reply. Needs an agent registry; see its README.
 
 ```bash
 cd sage-enabled-agent
-# Interactive mode (single process)
-go run -tags examples main.go interactive
-
-# Distributed mode (two terminals)
 go run -tags examples main.go receiver  # Terminal 1
 go run -tags examples main.go sender    # Terminal 2
 ```
 
 **What you'll learn:**
 - Low-level SAGE adapter API
-- Direct message signing with Ed25519
-- HTTP network layer implementation
-- Security metadata (nonce, timestamp, signature)
+- Signed messages and replies over HTTP
+- Who signed a message, and with which key
 - Replay attack protection
-- Signature verification pipeline
 - Distributed agent communication
 
 ### 4. Key Generation (`key-generation/`)
 
 **Difficulty**: Beginner
 **Protocol**: N/A (Utility)
-**Features**: Ed25519 key generation, PEM/JWK formats
+**Features**: Ed25519 key generation, encrypted key store
 
-Generate cryptographic key pairs for SAGE agents.
+Make the signing key of a SAGE agent.
 
 ```bash
 cd key-generation
-go run -tags examples main.go -output ./keys/agent.pem -show-public
+export SAGE_KEY_PASSPHRASE="a long passphrase"
+go run -tags examples main.go -dir ./keys -did did:sage:ethereum:my-agent
 ```
 
 **What you'll learn:**
 - Ed25519 key generation
-- Key format options (PEM, JWK)
-- Security best practices
+- The encrypted key store
 - DID registration workflow
 
 ## Quick Start
@@ -194,7 +188,7 @@ go run -tags examples ./examples/simple-agent/main.go
 ```bash
 export OPENAI_API_KEY="sk-..."
 export SAGE_NETWORK="sepolia"
-export SAGE_DID="did:sage:sepolia:0x123..."
+export SAGE_DID="did:sage:ethereum:my-agent"
 ```
 
 **Pros**: Easy to change per environment, secure
@@ -207,9 +201,11 @@ export SAGE_DID="did:sage:sepolia:0x123..."
 sage:
   enabled: true
   network: sepolia
-  did: did:sage:sepolia:0x123...
-  rpc_endpoint: https://eth-sepolia.example.com
-  private_key_path: ./keys/agent.pem
+  did: did:sage:ethereum:my-agent
+  rpc_endpoint: https://node-a.example
+  rpc_endpoints: [https://node-b.example]
+  contract_address: "0xABC..."
+  private_key_path: ./keys
 ```
 
 Load with:
@@ -227,10 +223,11 @@ agent := builder.FromSAGEConfig(&cfg.SAGE).Build()
 sageConfig := &config.SAGEConfig{
     Enabled:         true,
     Network:         "sepolia",
-    DID:             "did:sage:sepolia:0x123...",
-    RPCEndpoint:     "https://eth-sepolia.example.com",
+    DID:             "did:sage:ethereum:my-agent",
+    RPCEndpoint:     "https://node-a.example",
+    RPCEndpoints:    []string{"https://node-b.example"},
     ContractAddress: "0xABC...",
-    PrivateKeyPath:  "./keys/agent.pem",
+    PrivateKeyPath:  "./keys",
 }
 
 agent := builder.FromSAGEConfig(sageConfig).Build()
@@ -300,9 +297,9 @@ agent.Stop(context.Background())
 Use `llm.NewMockProvider()` instead of `llm.NewMock()`.
 
 ### "Failed to load private key"
-- Check file path is correct
-- Verify file permissions (should be readable)
-- Ensure key format is Ed25519 PEM or JWK
+- The path is the directory of the encrypted key store, not a key file
+- Only your user may have access to the directory and its files
+- Import a PEM or JWK key with `sage-crypto import`
 
 ### "DID resolution failed"
 - Verify DID is registered on blockchain

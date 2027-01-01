@@ -155,9 +155,9 @@ run-example-simple: ## Run simple example
 	cd examples/simple-agent && $(GO) run main.go
 
 .PHONY: run-example-sage
-run-example-sage: ## Run SAGE-enabled example
+run-example-sage: ## Run the receiver of the SAGE-enabled example
 	@echo "$(BLUE)Running SAGE-enabled agent example...$(NC)"
-	cd examples/sage-enabled-agent && $(GO) run main.go
+	cd examples/sage-enabled-agent && $(GO) run -tags examples . receiver
 
 .PHONY: docker-build
 docker-build: ## Build Docker image

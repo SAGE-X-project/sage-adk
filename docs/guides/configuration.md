@@ -57,60 +57,30 @@ A2A_POSTGRES_IDLE_CONNECTIONS=5
 ### SAGE Security Settings
 
 ```bash
-# SAGE Protocol Enable/Disable
-SAGE_ENABLED=true                     # Enable SAGE security features
+# The DID of the agent. It names the chain, not the network.
+SAGE_ADK_SAGE_ENABLED=true
+SAGE_ADK_SAGE_DID=did:sage:ethereum:my-agent
 
-# Agent DID (Decentralized Identifier)
-SAGE_DID=did:sage:ethereum:0x1234567890abcdef1234567890abcdef12345678
+# The network, and the address of its agent registry
+SAGE_ADK_SAGE_NETWORK=sepolia         # ethereum | sepolia | local
+SAGE_ADK_SAGE_CONTRACT_ADDRESS=0x...
 
-# Blockchain Network
-SAGE_NETWORK=ethereum                 # ethereum | sepolia | kaia | kairos | local
+# Nodes to read the registry from: at least two, of different operators.
+# All of them must give the same answer.
+SAGE_ADK_SAGE_RPC_ENDPOINT=https://node-a.example
+SAGE_ADK_SAGE_RPC_ENDPOINTS=https://node-b.example,https://node-c.example
 
-# Ethereum Mainnet
-ETHEREUM_RPC_URL=https://eth-mainnet.g.alchemy.com/v2/YOUR_API_KEY
-ETHEREUM_CONTRACT_ADDRESS=0x...       # SAGE Registry contract
-ETHEREUM_CHAIN_ID=1
+# Only for a node that you run yourself: RPC_ENDPOINT may be the only node.
+# That node alone then decides which agents exist and which keys they have.
+SAGE_ADK_SAGE_SINGLE_TRUSTED_NODE=false
 
-# Ethereum Sepolia Testnet
-SEPOLIA_RPC_URL=https://eth-sepolia.g.alchemy.com/v2/YOUR_API_KEY
-SEPOLIA_CONTRACT_ADDRESS=0x...
-SEPOLIA_CHAIN_ID=11155111
-
-# Kaia Mainnet (Cypress)
-KAIA_RPC_URL=https://public-en-cypress.klaytn.net
-KAIA_CONTRACT_ADDRESS=0x...
-KAIA_CHAIN_ID=8217
-
-# Kaia Testnet (Kairos)
-KAIROS_RPC_URL=https://public-en-kairos.node.kaia.io
-KAIROS_CONTRACT_ADDRESS=0x...
-KAIROS_CHAIN_ID=1001
-
-# Local Development (Hardhat)
-LOCAL_RPC_URL=http://127.0.0.1:8545
-LOCAL_CONTRACT_ADDRESS=0x5FbDB2315678afecb367f032d93F642f64180aa3
-LOCAL_CHAIN_ID=31337
-
-# Private Key for Signing (NEVER commit to git!)
-SAGE_PRIVATE_KEY=0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
-
-# Or use mnemonic (NEVER commit to git!)
-SAGE_MNEMONIC=test test test test test test test test test test test junk
-
-# Security Features
-SAGE_HANDSHAKE_ENABLED=true           # Enable secure handshake protocol
-SAGE_ENCRYPTION_ENABLED=true          # Enable message encryption
-SAGE_SIGNATURE_REQUIRED=true          # Require signatures on all messages
-SAGE_SESSION_MAX_AGE=1h               # Session expiration time
-SAGE_SESSION_IDLE_TIMEOUT=10m         # Session idle timeout
-SAGE_NONCE_CACHE_SIZE=10000           # Replay protection cache size
-SAGE_NONCE_CACHE_TTL=5m               # Nonce expiration time
-
-# DID Cache
-SAGE_DID_CACHE_ENABLED=true           # Cache DID resolutions
-SAGE_DID_CACHE_TTL=1h                 # Cache entry TTL
-SAGE_DID_CACHE_SIZE=1000              # Maximum cache entries
+# Directory of the encrypted key store with the signing key of the agent.
+# The program passes the passphrase to sage.NewAdapter; it is not a setting.
+SAGE_ADK_SAGE_PRIVATE_KEY_PATH=./keys
 ```
+
+Signatures and replay protection have no setting, because they cannot be turned
+off. See the [SAGE adapter](../../adapters/sage/README.md).
 
 ### LLM Provider Configuration
 
@@ -236,32 +206,14 @@ a2a:
 # SAGE Configuration
 sage:
   enabled: true
-  did: did:sage:ethereum:0x1234567890abcdef1234567890abcdef12345678
-  network: ethereum
-
-  blockchain:
-    ethereum:
-      rpc_url: https://eth-mainnet.g.alchemy.com/v2/YOUR_KEY
-      contract_address: 0x...
-      chain_id: 1
-    kaia:
-      rpc_url: https://public-en-cypress.klaytn.net
-      contract_address: 0x...
-      chain_id: 8217
-
-  security:
-    handshake_enabled: true
-    encryption_enabled: true
-    signature_required: true
-
-  session:
-    max_age: 1h
-    idle_timeout: 10m
-
-  cache:
-    did_cache_enabled: true
-    did_cache_ttl: 1h
-    did_cache_size: 1000
+  did: did:sage:ethereum:my-agent
+  network: sepolia
+  contract_address: "0x..."
+  rpc_endpoint: https://node-a.example
+  rpc_endpoints:
+    - https://node-b.example
+  private_key_path: ./keys            # Directory of the encrypted key store
+  cache_ttl: 1m                       # At most one minute
 
 # LLM Configuration
 llm:
@@ -331,12 +283,13 @@ func main() {
         })).
 
         // SAGE Security
-        WithSAGE(sage.Options{
-            DID:     "did:sage:ethereum:0x...",
-            Network: sage.NetworkEthereum,
-            RPC:     "https://eth-mainnet.g.alchemy.com/v2/YOUR_KEY",
+        WithSAGEConfig(&config.SAGEConfig{
+            DID:             "did:sage:ethereum:my-agent",
+            Network:         "sepolia",
+            RPCEndpoint:     "https://node-a.example",
+            RPCEndpoints:    []string{"https://node-b.example"},
             ContractAddress: "0x...",
-            PrivateKey: privateKey,
+            PrivateKeyPath:  "./keys",
         }).
 
         // Build
@@ -446,11 +399,13 @@ A2A_STORAGE_TYPE=redis
 A2A_REDIS_URL=redis://redis:6379
 
 # SAGE
-SAGE_ENABLED=true
-SAGE_DID=did:sage:ethereum:0x...
-SAGE_NETWORK=ethereum
-ETHEREUM_RPC_URL=https://eth-mainnet.g.alchemy.com/v2/YOUR_KEY
-ETHEREUM_CONTRACT_ADDRESS=0x...
+SAGE_ADK_SAGE_ENABLED=true
+SAGE_ADK_SAGE_DID=did:sage:ethereum:my-agent
+SAGE_ADK_SAGE_NETWORK=ethereum
+SAGE_ADK_SAGE_CONTRACT_ADDRESS=0x...
+SAGE_ADK_SAGE_RPC_ENDPOINT=https://node-a.example
+SAGE_ADK_SAGE_RPC_ENDPOINTS=https://node-b.example
+SAGE_ADK_SAGE_PRIVATE_KEY_PATH=/var/lib/agent/keys
 
 # LLM
 LLM_PROVIDER=openai
