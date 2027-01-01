@@ -98,11 +98,19 @@ type SAGEConfig struct {
 	// signing key of DID. The passphrase is not a part of the configuration.
 	PrivateKeyPath string `json:"private_key_path" yaml:"private_key_path"`
 
+	// CacheEnabled must be true: the SAGE adapter refuses a configuration
+	// without the cache.
 	CacheEnabled bool `json:"cache_enabled" yaml:"cache_enabled"`
 
 	// CacheTTL is how long the record of an agent is used before it is read
 	// again. The SAGE adapter takes at most one minute.
 	CacheTTL time.Duration `json:"cache_ttl" yaml:"cache_ttl"`
+
+	// MaxMessagesPerPeer is how many messages of one other agent this agent
+	// accepts within six minutes. The nonce of each stays in memory for that
+	// time, to refuse a copy of the message; without room for it, a message is
+	// refused. Zero means 1000.
+	MaxMessagesPerPeer int `json:"max_messages_per_peer" yaml:"max_messages_per_peer"`
 }
 
 // LLMConfig contains LLM provider configuration.

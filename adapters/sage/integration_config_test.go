@@ -41,6 +41,7 @@ func TestIntegration_ConfigValidation(t *testing.T) {
 				RPCEndpoint:     "https://eth.example.com",
 				ContractAddress: "0xABC",
 				PrivateKeyPath:  keyPath,
+				CacheEnabled:    true,
 			},
 			wantErr: false,
 		},
@@ -53,6 +54,7 @@ func TestIntegration_ConfigValidation(t *testing.T) {
 				RPCEndpoint:     "https://sepolia.example.com",
 				ContractAddress: "0xDEF",
 				PrivateKeyPath:  keyPath,
+				CacheEnabled:    true,
 			},
 			wantErr: false,
 		},
@@ -65,6 +67,7 @@ func TestIntegration_ConfigValidation(t *testing.T) {
 				RPCEndpoint:     "https://kaia.example.com",
 				ContractAddress: "0xGHI",
 				PrivateKeyPath:  keyPath,
+				CacheEnabled:    true,
 			},
 			wantErr: false,
 		},
@@ -77,6 +80,7 @@ func TestIntegration_ConfigValidation(t *testing.T) {
 				RPCEndpoint:     "https://eth.example.com",
 				ContractAddress: "0xABC",
 				PrivateKeyPath:  keyPath,
+				CacheEnabled:    true,
 			},
 			wantErr: true,
 		},
@@ -89,6 +93,7 @@ func TestIntegration_ConfigValidation(t *testing.T) {
 				RPCEndpoint:     "https://eth.example.com",
 				ContractAddress: "0xABC",
 				PrivateKeyPath:  keyPath,
+				CacheEnabled:    true,
 			},
 			wantErr: true,
 		},
@@ -101,6 +106,7 @@ func TestIntegration_ConfigValidation(t *testing.T) {
 				RPCEndpoint:     "",
 				ContractAddress: "0xABC",
 				PrivateKeyPath:  keyPath,
+				CacheEnabled:    true,
 			},
 			wantErr: true,
 		},
@@ -113,6 +119,7 @@ func TestIntegration_ConfigValidation(t *testing.T) {
 				RPCEndpoint:     "https://eth.example.com",
 				ContractAddress: "0xABC",
 				PrivateKeyPath:  "",
+				CacheEnabled:    true,
 			},
 			wantErr: true,
 		},
@@ -169,6 +176,7 @@ func TestIntegration_NetworkChainIDMapping(t *testing.T) {
 				RPCEndpoint:     "https://" + tt.network + ".example.com",
 				ContractAddress: "0xABC",
 				PrivateKeyPath:  keyPath,
+				CacheEnabled:    true,
 			}
 
 			cfg, err := FromADKConfig(adkCfg)
@@ -212,6 +220,7 @@ func TestIntegration_EnvironmentDetection(t *testing.T) {
 				RPCEndpoint:     "https://" + tt.network + ".example.com",
 				ContractAddress: "0xABC",
 				PrivateKeyPath:  keyPath,
+				CacheEnabled:    true,
 			}
 
 			cfg, err := FromADKConfig(adkCfg)

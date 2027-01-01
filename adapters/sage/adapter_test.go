@@ -35,6 +35,7 @@ import (
 	"github.com/sage-x-project/sage/core/fetch"
 	"github.com/sage-x-project/sage/core/httpwire"
 	"github.com/sage-x-project/sage/core/secret"
+	"github.com/sage-x-project/sage/core/wire"
 
 	"github.com/sage-x-project/sage-adk/core/protocol"
 	"github.com/sage-x-project/sage-adk/pkg/errors"
@@ -46,28 +47,7 @@ import (
 // signed reply.
 func TestConfiguredAgents(t *testing.T) {
 	w := newWorld(t)
-	pass := secret.From([]byte("correct horse"))
-	open := func(name string) *Adapter {
-		dir := keyDir(t)
-		km, err := NewKeyManager(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := km.Generate(name, pass); err != nil {
-			t.Fatal(err)
-		}
-		signer, err := km.Signer(name, pass)
-		if err != nil {
-			t.Fatal(err)
-		}
-		w.register(name, listing{signer: signer})
-		a, err := newAdapter(w.config(name, dir), pass, w.clock, w.log)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return a
-	}
-	from, to := open(alice), open(bob)
+	from, to := w.configured(t, w.config(alice, keyDir(t))), w.configured(t, w.config(bob, keyDir(t)))
 	w.clock.Advance(2 * time.Minute)
 
 	box := inbox{reply: func(m *types.Message) (*types.Message, error) {
@@ -75,10 +55,7 @@ func TestConfiguredAgents(t *testing.T) {
 		reply.ContextID, reply.TaskID = m.ContextID, m.TaskID
 		return reply, nil
 	}}
-	if err := from.SetRemoteAgent(bob); err != nil {
-		t.Fatal(err)
-	}
-	from.SetRemoteEndpoint(serve(t, to, box.handle, nil))
+	toBob := peer(t, from, bob, serve(t, to, box.handle, nil))
 
 	question := text("how much?")
 	question.ContextID, question.TaskID = ptr("c-1"), ptr("t-1")
@@ -87,7 +64,7 @@ func TestConfiguredAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply, err := from.Request(context.Background(), question)
+	reply, err := toBob.Request(context.Background(), question)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,47 +152,39 @@ func TestNewAdapterRefuses(t *testing.T) {
 func TestSendNeedsAPeer(t *testing.T) {
 	w := newWorld(t)
 	from, _ := w.pair(t)
-	from.SetRemoteEndpoint("")
+	toBob := peer(t, from, bob, "")
 	t.Run("nil message", func(t *testing.T) {
-		if err := from.SendMessage(context.Background(), nil); !stderrors.Is(err, errors.ErrInvalidInput) {
+		if err := toBob.SendMessage(context.Background(), nil); !stderrors.Is(err, errors.ErrInvalidInput) {
 			t.Error(err)
 		}
 	})
 	t.Run("invalid message", func(t *testing.T) {
-		if err := from.SendMessage(context.Background(), &types.Message{MessageID: "m"}); !stderrors.Is(err, errors.ErrInvalidInput) {
+		if err := toBob.SendMessage(context.Background(), &types.Message{MessageID: "m"}); !stderrors.Is(err, errors.ErrInvalidInput) {
 			t.Error(err)
 		}
 	})
 	t.Run("no endpoint in the registry", func(t *testing.T) {
-		if err := from.SendMessage(context.Background(), text("x")); !stderrors.Is(err, errors.ErrConfigurationError) {
-			t.Error(err)
-		}
-	})
-	t.Run("not in the registry", func(t *testing.T) {
-		if err := from.SetRemoteAgent("did:sage:ethereum:nobody"); err != nil {
-			t.Fatal(err)
-		}
-		if err := from.SendMessage(context.Background(), text("x")); !stderrors.Is(err, core.ErrAuthentication) {
+		if err := toBob.SendMessage(context.Background(), text("x")); !stderrors.Is(err, errors.ErrConfigurationError) {
 			t.Error(err)
 		}
 	})
 	t.Run("endpoint with a path", func(t *testing.T) {
-		from.SetRemoteEndpoint("http://127.0.0.1:1/sage/message")
-		if err := from.SendMessage(context.Background(), text("x")); err == nil {
+		if err := peer(t, from, bob, "http://127.0.0.1:1/sage/message").SendMessage(context.Background(), text("x")); err == nil {
 			t.Error("accepted")
 		}
 	})
 	t.Run("no peer", func(t *testing.T) {
-		alone := w.agent(t, "did:sage:ethereum:carol")
-		alone.SetRemoteEndpoint("http://127.0.0.1:1")
-		if err := alone.SendMessage(context.Background(), text("x")); !stderrors.Is(err, errors.ErrConfigurationError) {
+		if err := from.SendMessage(context.Background(), text("x")); !stderrors.Is(err, errors.ErrNotImplemented) {
 			t.Error(err)
 		}
 	})
 	for _, name := range []string{"", "did:sage:bob", "did:sage:sepolia:bob"} {
-		if err := from.SetRemoteAgent(name); err == nil {
-			t.Errorf("peer %q accepted", name)
+		if _, err := from.Peer(name, PeerOptions{}); !stderrors.Is(err, errors.ErrInvalidInput) {
+			t.Errorf("peer %q: %v", name, err)
 		}
+	}
+	if _, err := from.Peer(bob, PeerOptions{Timeout: -time.Second}); !stderrors.Is(err, errors.ErrConfigurationError) {
+		t.Errorf("negative timeout: %v", err)
 	}
 }
 
@@ -228,22 +197,18 @@ func TestRegistryEndpoint(t *testing.T) {
 	var box inbox
 	origin := serve(t, to, box.handle, nil)
 	w.register(bob, listing{signer: testSigner(t, "bob"), endpoint: origin})
-	if err := from.SendMessage(context.Background(), text("x")); !stderrors.Is(err, fetch.ErrAddress) && !stderrors.Is(err, fetch.ErrURL) {
+	if err := peer(t, from, bob, "").SendMessage(context.Background(), text("x")); !stderrors.Is(err, fetch.ErrAddress) && !stderrors.Is(err, fetch.ErrURL) {
 		t.Errorf("error %v", err)
 	}
 	if n := len(box.messages()); n != 0 {
 		t.Fatalf("%d messages arrived", n)
 	}
-	from.SetRemoteEndpoint(origin)
-	if got := from.GetRemoteEndpoint(); got != origin {
-		t.Errorf("endpoint %q", got)
-	}
-	if err := from.SendMessage(context.Background(), text("x")); err != nil || len(box.messages()) != 1 {
+	if err := peer(t, from, bob, origin).SendMessage(context.Background(), text("x")); err != nil || len(box.messages()) != 1 {
 		t.Errorf("error %v", err)
 	}
 }
 
-// TestUnknownAgentsRefused: only an active agent of the one configured
+// TestUnknownAgentsRefused: for the server, only an active agent of the one configured
 // registry gets through, and no failed lookup falls back to anything.
 func TestUnknownAgentsRefused(t *testing.T) {
 	for name, edit := range map[string]func(w *world){
@@ -261,6 +226,13 @@ func TestUnknownAgentsRefused(t *testing.T) {
 		"registered on another chain": func(w *world) {
 			w.register(alice, listing{signer: testSigner(t, "alice"), chain: 1})
 		},
+		"nothing but old blocks": func(w *world) {
+			for _, n := range w.nodes {
+				n.mu.Lock()
+				n.age = 31 * time.Minute
+				n.mu.Unlock()
+			}
+		},
 		"nodes on another network": func(w *world) {
 			for _, n := range w.nodes {
 				n.mu.Lock()
@@ -275,21 +247,28 @@ func TestUnknownAgentsRefused(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			w := newWorld(t)
-			from, to := w.pair(t)
+			// The sender reads a registry of its own, where nothing is wrong, so
+			// that the message leaves and the server has to refuse it.
+			away, w := twins(t)
+			from, to := away.agent(t, alice), w.agent(t, bob)
+			away.register(bob, listing{signer: testSigner(t, "bob")})
+			w.register(alice, listing{signer: testSigner(t, "alice")})
+			w.clock.Advance(2 * time.Minute)
 			var box inbox
-			origin := serve(t, to, box.handle, nil)
-			from.SetRemoteEndpoint(origin)
+			var seen record
+			toBob := peer(t, from, bob, serve(t, to, box.handle, seen.wrap))
 			edit(w)
-			asked := w.requests()
-			if err := from.SendMessage(context.Background(), text("x")); !stderrors.Is(err, core.ErrAuthentication) {
+			if err := toBob.SendMessage(context.Background(), text("x")); !stderrors.Is(err, errors.ErrSignatureInvalid) {
 				t.Errorf("error %v", err)
+			}
+			if seen.answer == nil || seen.answer.Body.String() != wire.FailureBody {
+				t.Errorf("the server answered %v", seen.answer)
 			}
 			if n := len(box.messages()); n != 0 {
 				t.Errorf("the handler got %d messages", n)
 			}
-			if w.requests() == asked {
-				t.Error("the registry was not asked")
+			if w.requests() == 0 {
+				t.Error("the server did not ask its registry")
 			}
 		})
 	}
@@ -306,9 +285,9 @@ func TestNothingSentToUnknownPeer(t *testing.T) {
 			w := newWorld(t)
 			from, to := w.pair(t)
 			var box inbox
-			from.SetRemoteEndpoint(serve(t, to, box.handle, nil))
+			toBob := peer(t, from, bob, serve(t, to, box.handle, nil))
 			w.register(bob, l)
-			if err := from.SendMessage(context.Background(), text("x")); !stderrors.Is(err, core.ErrAuthentication) {
+			if err := toBob.SendMessage(context.Background(), text("x")); !stderrors.Is(err, core.ErrAuthentication) {
 				t.Errorf("error %v", err)
 			}
 			if n := len(box.messages()); n != 0 {
@@ -326,8 +305,8 @@ func TestPeerThatSaysNo(t *testing.T) {
 	secretText := "password 1234"
 	box := inbox{reply: func(*types.Message) (*types.Message, error) { return nil, stderrors.New(secretText) }}
 	var seen record
-	from.SetRemoteEndpoint(serve(t, to, box.handle, seen.wrap))
-	reply, err := from.Request(context.Background(), text("my payload"))
+	toBob := peer(t, from, bob, serve(t, to, box.handle, seen.wrap))
+	reply, err := toBob.Request(context.Background(), text("my payload"))
 	if err == nil || reply != nil || stderrors.Is(err, core.ErrAuthentication) {
 		t.Fatalf("reply %v, error %v", reply, err)
 	}
@@ -343,7 +322,7 @@ func TestPeerThatSaysNo(t *testing.T) {
 
 	t.Run("invalid reply", func(t *testing.T) {
 		box.reply = func(*types.Message) (*types.Message, error) { return &types.Message{}, nil }
-		if reply, err := from.Request(context.Background(), text("x")); err == nil || reply != nil {
+		if reply, err := toBob.Request(context.Background(), text("x")); err == nil || reply != nil {
 			t.Errorf("reply %v, error %v", reply, err)
 		}
 	})
@@ -353,10 +332,10 @@ func TestNothingToVerifyInAMessage(t *testing.T) {
 	w := newWorld(t)
 	from, to := w.pair(t)
 	var box inbox
-	from.SetRemoteEndpoint(serve(t, to, box.handle, nil))
+	toBob := peer(t, from, bob, serve(t, to, box.handle, nil))
 	claimed := text("x")
 	claimed.Security = &types.SecurityMetadata{Mode: types.ProtocolModeA2A, AgentDID: "did:sage:ethereum:carol"}
-	if err := from.SendMessage(context.Background(), claimed); err != nil {
+	if err := toBob.SendMessage(context.Background(), claimed); err != nil {
 		t.Fatalf("a message with security metadata of its own: %v", err)
 	}
 	if got := box.messages()[0].Security.AgentDID; got != alice {
@@ -449,7 +428,7 @@ func TestNetworkServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("health %d", resp.StatusCode)
 	}

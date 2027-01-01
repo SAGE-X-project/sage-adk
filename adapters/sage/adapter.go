@@ -19,14 +19,17 @@ package sage
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
+	"github.com/sage-x-project/sage/core"
 	"github.com/sage-x-project/sage/core/clock"
 	"github.com/sage-x-project/sage/core/did"
-	"github.com/sage-x-project/sage/core/fetch"
 	"github.com/sage-x-project/sage/core/httpwire"
+	"github.com/sage-x-project/sage/core/obs"
 	"github.com/sage-x-project/sage/core/replay"
 	"github.com/sage-x-project/sage/core/secret"
 
@@ -36,25 +39,64 @@ import (
 	"github.com/sage-x-project/sage-adk/pkg/types"
 )
 
-// replayCapacity bounds the memory for the nonces of received messages. When it
-// is full, messages are refused until old nonces expire.
-var replayCapacity = replay.Capacity{PerOwner: 1_000, PerScope: 50_000, Total: 100_000}
+// DefaultMaxMessagesPerPeer is the default of config.SAGEConfig.MaxMessagesPerPeer.
+const DefaultMaxMessagesPerPeer = 1_000
+
+// maxMessagesPerPeer keeps the memory for nonces within some gigabytes.
+const maxMessagesPerPeer = 1_000_000
+
+// replayCapacity bounds the memory for the nonces of received messages, which
+// are kept for six minutes. When it is full, messages are refused until old
+// nonces expire. A message has one nonce in its envelope and one in its HTTP
+// signature, each in a scope of its own.
+func replayCapacity(perPeer int) replay.Capacity {
+	all := max(50_000, 10*perPeer)
+	return replay.Capacity{PerOwner: perPeer, PerScope: all, Total: 2 * all}
+}
+
+// replayLog is a store that says in the log that it is full, which the verifiers
+// report like any other refused message.
+type replayLog struct {
+	replay.Store
+	clock    clock.Clock
+	settings core.Settings
+
+	mu   sync.Mutex
+	told time.Time
+}
+
+// Reserve implements replay.Store.
+func (l *replayLog) Reserve(ctx context.Context, r replay.Reservation) error {
+	err := l.Store.Reserve(ctx, r)
+	if stderrors.Is(err, replay.ErrFull) && l.tell() {
+		l.settings.Trace(ctx, obs.Event{
+			Outcome: obs.OutcomeDiagnostic, Stage: obs.StageReplay, Subject: obs.Unverified(r.Owner),
+			Detail: obs.Known("no room for the nonces of more messages, so they are refused until old ones expire: see MaxMessagesPerPeer"),
+		})
+	}
+	return err
+}
+
+func (l *replayLog) tell() bool {
+	now, err := clock.Read(l.clock)
+	if err != nil {
+		return true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.told.IsZero() && now.Sub(l.told) < quietTime {
+		return false
+	}
+	l.told = now
+	return true
+}
 
 // Adapter implements the ProtocolAdapter interface for the SAGE protocol. It is
-// one agent: it signs what it sends as that agent, and the servers made for it
-// (NewNetworkServer) accept only messages to that agent.
+// one agent: what its peers send (Peer) is signed as that agent, and the servers
+// made for it (NewNetworkServer) accept only messages to that agent. It does not
+// change and is safe for concurrent use.
 type Adapter struct {
 	agent httpwire.Config
-
-	// Whoever registered a remote agent chose the endpoint in the registry, so
-	// the client for it reaches public addresses only. The operator client is
-	// for SetRemoteEndpoint.
-	registry *httpwire.Client
-	operator *httpwire.Client
-
-	mu             sync.RWMutex
-	remoteAgent    did.DID
-	remoteEndpoint string
 }
 
 // NewAdapter creates the adapter of the agent cfg.DID. Its signing key comes
@@ -100,7 +142,7 @@ func newAdapter(cfg *config.SAGEConfig, passphrase secret.Bytes, c clock.Clock, 
 	if err != nil {
 		return refuse(err)
 	}
-	store, err := replay.NewMemStore(c, replayCapacity)
+	store, err := replay.NewMemStore(c, replayCapacity(options.MaxMessagesPerPeer))
 	if err != nil {
 		return refuse(err)
 	}
@@ -113,26 +155,16 @@ func newAdapter(cfg *config.SAGEConfig, passphrase secret.Bytes, c clock.Clock, 
 // for example with a key in an HSM or a replay store that several processes
 // share. Every member of agent is required.
 func NewAdapterFor(agent httpwire.Config) (*Adapter, error) {
-	refuse := func(err error) (*Adapter, error) {
+	if agent.Store != nil {
+		agent.Store = &replayLog{Store: agent.Store, clock: agent.Clock, settings: agent.Settings}
+	}
+	a := &Adapter{agent: agent}
+	// A client checks the whole agent, and a wrong one must not wait for its
+	// first message to be noticed.
+	if _, err := a.Peer(agent.Self.String(), PeerOptions{}); err != nil {
 		return nil, errors.ErrConfigurationError.WithMessage("invalid SAGE agent").Wrap(err)
 	}
-	public, err := fetch.NewRegistry(fetch.RegistryOptions{Options: fetch.DefaultOptions()})
-	if err != nil {
-		return refuse(err)
-	}
-	chosen, err := fetch.NewOperator(fetch.DefaultOptions())
-	if err != nil {
-		return refuse(err)
-	}
-	registry, err := httpwire.NewClient(agent, public)
-	if err != nil {
-		return refuse(err)
-	}
-	operator, err := httpwire.NewClient(agent, chosen)
-	if err != nil {
-		return refuse(err)
-	}
-	return &Adapter{agent: agent, registry: registry, operator: operator}, nil
+	return a, nil
 }
 
 // Name returns the adapter name.
@@ -140,84 +172,10 @@ func (a *Adapter) Name() string {
 	return "sage"
 }
 
-// SetRemoteAgent sets the DID of the agent that messages go to. Each message is
-// signed for that agent, and only its signature makes an answer valid.
-func (a *Adapter) SetRemoteAgent(agentDID string) error {
-	d, err := did.Parse(agentDID)
-	if err != nil {
-		return errors.ErrInvalidInput.WithMessage("invalid DID of the remote agent").Wrap(err)
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.remoteAgent = d
-	return nil
-}
-
-// SetRemoteEndpoint sets the address of the remote agent, a scheme and an
-// authority such as "https://agent.example", for messages that do not go to the
-// endpoint in the registry. Loopback and private addresses are allowed, so the
-// endpoint must be the choice of the operator and not come from a peer.
-func (a *Adapter) SetRemoteEndpoint(endpoint string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.remoteEndpoint = endpoint
-}
-
-// GetRemoteEndpoint returns the configured remote endpoint.
-func (a *Adapter) GetRemoteEndpoint() string {
-	_, endpoint := a.remote()
-	return endpoint
-}
-
-func (a *Adapter) remote() (did.DID, string) {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	return a.remoteAgent, a.remoteEndpoint
-}
-
-// SendMessage sends a signed message to the remote agent and drops the reply.
-// It returns nil only if the remote agent signed that it accepted the message.
+// SendMessage is not possible without a recipient, which the signature covers. A
+// Peer is the ProtocolAdapter that sends to one.
 func (a *Adapter) SendMessage(ctx context.Context, msg *types.Message) error {
-	_, err := a.Request(ctx, msg)
-	return err
-}
-
-// Request sends a signed message to the remote agent and returns its verified
-// reply, or nil if it accepted the message without one. The security metadata of
-// msg are not sent, because the signature is made over the whole message.
-//
-// After an error it is not known whether the message arrived. An error that is
-// core.ErrAuthentication means that no answer of the remote agent came back.
-func (a *Adapter) Request(ctx context.Context, msg *types.Message) (*types.Message, error) {
-	if msg == nil {
-		return nil, errors.ErrInvalidInput.WithMessage("message is nil")
-	}
-	payload, err := encodeMessage(msg)
-	if err != nil {
-		return nil, errors.ErrInvalidInput.WithMessage("message validation failed").Wrap(err)
-	}
-	peer, endpoint := a.remote()
-	if peer.IsZero() {
-		return nil, errors.ErrConfigurationError.WithMessage("no remote agent is set")
-	}
-	// The answer can only be verified for an active agent of the registry, so
-	// nothing is sent to another one.
-	agent, err := did.ResolveAgent(ctx, a.agent.Resolver, peer, did.Policy{Clock: a.agent.Clock, Settings: a.agent.Settings})
-	if err != nil {
-		return nil, notSent(err)
-	}
-	client := a.operator
-	if endpoint == "" {
-		client = a.registry
-		if endpoint = agent.Profile().Endpoint; endpoint == "" {
-			return nil, errors.ErrConfigurationError.WithMessage("the registry has no endpoint for the remote agent")
-		}
-	}
-	answer, err := client.Send(ctx, endpoint, envelope(msg, peer, payload))
-	if err != nil {
-		return nil, notSent(err)
-	}
-	return openReply(answer)
+	return errors.ErrNotImplemented.WithMessage("a SAGE message needs a recipient: send it with Adapter.Peer")
 }
 
 // ReceiveMessage is not implemented: messages come in through a NetworkServer,

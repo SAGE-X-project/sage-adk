@@ -85,7 +85,32 @@ func (w *world) config(name, dir string) *config.SAGEConfig {
 	return &config.SAGEConfig{
 		Enabled: true, Network: "local", DID: name, ContractAddress: testRegistry,
 		RPCEndpoint: w.nodes[0].url, RPCEndpoints: []string{w.nodes[1].url}, PrivateKeyPath: dir,
+		CacheEnabled: true,
 	}
+}
+
+// configured registers the agent cfg.DID with a new key in the key store of cfg
+// and returns its adapter.
+func (w *world) configured(t *testing.T, cfg *config.SAGEConfig) *Adapter {
+	t.Helper()
+	pass := secret.From([]byte("correct horse"))
+	km, err := NewKeyManager(cfg.PrivateKeyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := km.Generate(cfg.DID, pass); err != nil {
+		t.Fatal(err)
+	}
+	signer, err := km.Signer(cfg.DID, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.register(cfg.DID, listing{signer: signer})
+	a, err := newAdapter(cfg, pass, w.clock, w.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
 }
 
 func testSigner(t *testing.T, label string) crypto.Signer {
@@ -133,13 +158,20 @@ func (w *world) adapterFor(t *testing.T, name string, signer crypto.Signer) *Ada
 	return a
 }
 
-// pair returns alice, who talks to bob, two minutes after both started.
+// peer returns the handle that a uses for the agent name at endpoint.
+func peer(t *testing.T, a *Adapter, name, endpoint string) *Peer {
+	t.Helper()
+	p, err := a.Peer(name, PeerOptions{Endpoint: endpoint})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// pair returns the agents alice and bob, two minutes after both started.
 func (w *world) pair(t *testing.T) (from, to *Adapter) {
 	t.Helper()
 	from, to = w.agent(t, alice), w.agent(t, bob)
-	if err := from.SetRemoteAgent(bob); err != nil {
-		t.Fatal(err)
-	}
 	w.clock.Advance(2 * time.Minute)
 	return from, to
 }
@@ -148,17 +180,21 @@ func (w *world) pair(t *testing.T) (from, to *Adapter) {
 // origin. wrap, if not nil, stands between the network and the server.
 func serve(t *testing.T, a *Adapter, h MessageHandlerFunc, wrap func(http.Handler) http.Handler) string {
 	t.Helper()
+	return serveWith(t, a, h, ServerConfig{Middleware: wrap})
+}
+
+// serveWith is serve with more settings. Addr, Origin and Plaintext are set here.
+func serveWith(t *testing.T, a *Adapter, h MessageHandlerFunc, cfg ServerConfig) string {
+	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	origin := "http://" + l.Addr().String()
-	ns, err := NewNetworkServer(a, ServerConfig{Addr: l.Addr().String(), Origin: origin, Plaintext: httpwire.PlaintextLoopback}, h)
+	cfg.Addr, cfg.Origin, cfg.Plaintext = l.Addr().String(), origin, httpwire.PlaintextLoopback
+	ns, err := NewNetworkServer(a, cfg, h)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if wrap != nil {
-		ns.httpServer.Handler = wrap(ns.httpServer.Handler)
 	}
 	done := make(chan struct{})
 	go func() {

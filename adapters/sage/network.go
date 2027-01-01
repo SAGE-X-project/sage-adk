@@ -20,13 +20,32 @@ package sage
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
+	"log"
+	"net"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 
+	"github.com/sage-x-project/sage/core"
+	"github.com/sage-x-project/sage/core/did"
 	"github.com/sage-x-project/sage/core/httpwire"
+	"github.com/sage-x-project/sage/core/obs"
+	"github.com/sage-x-project/sage/core/wire"
 
 	"github.com/sage-x-project/sage-adk/pkg/errors"
 	"github.com/sage-x-project/sage-adk/pkg/types"
+)
+
+// Timeouts of a NetworkServer. Reading and looking up come before the handler.
+const (
+	DefaultHandlerTimeout = 2 * time.Minute
+
+	readHeaderTimeout = 5 * time.Second
+	readTimeout       = 30 * time.Second // of the whole request
+	lookupTimeout     = 30 * time.Second // of one registry lookup
+	answerTimeout     = 10 * time.Second // to sign and write the answer
 )
 
 // MessageHandlerFunc handles a message that passed every check of SAGE.
@@ -34,6 +53,16 @@ import (
 // parts are what that agent says. A reply is signed and sent back; nil means
 // that the message was accepted without one. After an error the peer learns only
 // that there was one.
+//
+// The context ends with ServerConfig.HandlerTimeout, or when the sender is gone.
+// A sender that got no answer may sign and send the message again. That is a new
+// message for SAGE, so a handler that must not run twice has to remember the
+// MessageID together with Security.AgentDID.
+//
+// Security of the message has no Signature and no Nonce, so the message does not
+// pass types.Message.Validate. They are in the envelope, which the server has
+// verified, and a field that looks like a signature would only invite a second
+// check that proves nothing.
 type MessageHandlerFunc func(ctx context.Context, msg *types.Message) (*types.Message, error)
 
 // ServerConfig says where a NetworkServer listens.
@@ -50,12 +79,29 @@ type ServerConfig struct {
 	// Plaintext allows requests without TLS: from a loopback address, or from
 	// a proxy that ends TLS. By default there are none.
 	Plaintext httpwire.Plaintext
+
+	// HandlerTimeout is how long the handler may take for one message. Zero is
+	// DefaultHandlerTimeout. The sender has to wait for longer than that
+	// (PeerOptions.Timeout).
+	HandlerTimeout time.Duration
+
+	// Limits bounds the work for senders that nobody has verified yet.
+	Limits Limits
+
+	// Middleware, if not nil, wraps the handler of the whole server. It sees
+	// every request first, before anything in the body is read and before
+	// Limits, and can end it. It must pass on the method, the URL, the headers
+	// and the body as they are, since the sender signed them.
+	Middleware func(http.Handler) http.Handler
 }
 
 // NetworkServer receives the SAGE messages for one agent at POST /messages.
 type NetworkServer struct {
 	httpServer *http.Server
 	plaintext  httpwire.Plaintext
+
+	mu    sync.Mutex
+	bound string // the address that the server listens on, after Start
 }
 
 // NewNetworkServer creates a server for the agent of the adapter. The handler
@@ -66,27 +112,60 @@ func NewNetworkServer(adapter *Adapter, cfg ServerConfig, handler MessageHandler
 	if adapter == nil || handler == nil {
 		return nil, errors.ErrInvalidInput.WithMessage("a SAGE server needs an adapter and a handler")
 	}
-	messages, err := httpwire.NewServer(adapter.agent, httpwire.ServerOptions{
-		Origin: cfg.Origin, Plaintext: cfg.Plaintext, Handler: adapter.deliver(handler),
+	refuse := func(err error) (*NetworkServer, error) {
+		return nil, errors.ErrConfigurationError.WithMessage("invalid SAGE server").Wrap(err)
+	}
+	timeout := cfg.HandlerTimeout
+	if timeout == 0 {
+		timeout = DefaultHandlerTimeout
+	}
+	if timeout < 0 {
+		return refuse(stderrors.New("HandlerTimeout must not be negative"))
+	}
+	limits, err := cfg.Limits.withDefaults()
+	if err != nil {
+		return refuse(err)
+	}
+	// The cache in front of the limit answers for agents that were looked up
+	// before. Its records are not older than those of the resolver: the time of
+	// the lookup goes with each of them.
+	agent, lookups := adapter.agent, newLookupLimit(adapter.agent, limits)
+	if agent.Resolver, err = did.NewCachingResolver(agent.Clock, agent.Settings, lookups, serverAgents); err != nil {
+		return refuse(err)
+	}
+	deliver := adapter.deliver(handler, timeout)
+	messages, err := httpwire.NewServer(agent, httpwire.ServerOptions{
+		Origin: cfg.Origin, Plaintext: cfg.Plaintext,
+		Handler: func(ctx context.Context, m wire.VerifiedMessage) (wire.Response, error) {
+			lookups.remember(m.Provenance().Signer())
+			return deliver(ctx, m)
+		},
 	})
 	if err != nil {
-		return nil, errors.ErrConfigurationError.WithMessage("invalid SAGE server").Wrap(err)
+		return refuse(err)
 	}
 
 	mux := http.NewServeMux()
-	mux.Handle(httpwire.Path, messages)
+	mux.Handle(httpwire.Path, limitAddresses(messages, agent, limits, cfg.Plaintext))
 	mux.HandleFunc("/health", handleHealth)
+	var all http.Handler = mux
+	if cfg.Middleware != nil {
+		if all = cfg.Middleware(mux); all == nil {
+			return refuse(stderrors.New("no handler from Middleware"))
+		}
+	}
 
 	return &NetworkServer{
 		plaintext: cfg.Plaintext,
 		httpServer: &http.Server{
 			Addr:              cfg.Addr,
-			Handler:           mux,
-			ReadHeaderTimeout: 5 * time.Second,
-			ReadTimeout:       30 * time.Second,
-			WriteTimeout:      30 * time.Second,
+			Handler:           all,
+			ReadHeaderTimeout: readHeaderTimeout,
+			ReadTimeout:       readTimeout,
+			WriteTimeout:      readTimeout + lookupTimeout + timeout + answerTimeout,
 			IdleTimeout:       120 * time.Second,
 			MaxHeaderBytes:    1 << 20, // 1 MB
+			ErrorLog:          log.New(serverLog{agent.Settings}, "", 0),
 		},
 	}, nil
 }
@@ -102,26 +181,70 @@ func handleHealth(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+// serverLog takes what net/http has to say about connections, and writes it where
+// the other events of the agent go. The value of a panic can hold anything, so
+// only the address of the request is kept from it.
+type serverLog struct{ settings core.Settings }
+
+const panicServing = "http: panic serving "
+
+// Write implements io.Writer for log.Logger, which calls it once for each line.
+func (l serverLog) Write(line []byte) (int, error) {
+	said := strings.TrimSpace(string(line))
+	if rest, ok := strings.CutPrefix(said, panicServing); ok {
+		address, _, _ := strings.Cut(rest, ": ")
+		said = panicServing + address + ": outside the message handler, value not shown"
+	}
+	l.settings.Trace(context.Background(), obs.Event{
+		Outcome: obs.OutcomeDiagnostic, Stage: obs.StageRead, Detail: obs.Unverified(said),
+	})
+	return len(line), nil
+}
+
 // Start starts the server without TLS. It needs a ServerConfig that allows
-// plaintext.
+// plaintext. It returns when the server ends, with http.ErrServerClosed after
+// Stop.
 func (ns *NetworkServer) Start() error {
 	if ns.plaintext == httpwire.PlaintextRefused {
 		return errors.ErrConfigurationError.WithMessage("a server without TLS would refuse every message: use StartTLS or set Plaintext")
 	}
-	return ns.httpServer.ListenAndServe()
+	return ns.serve(":http", ns.httpServer.Serve)
 }
 
-// StartTLS starts the server with the certificate and key in these PEM files.
+// StartTLS is Start with the certificate and key in these PEM files.
 func (ns *NetworkServer) StartTLS(certFile, keyFile string) error {
-	return ns.httpServer.ListenAndServeTLS(certFile, keyFile)
+	return ns.serve(":https", func(l net.Listener) error { return ns.httpServer.ServeTLS(l, certFile, keyFile) })
 }
 
-// Stop gracefully stops the HTTP server.
+func (ns *NetworkServer) serve(defaultAddr string, run func(net.Listener) error) error {
+	addr := ns.httpServer.Addr
+	if addr == "" {
+		addr = defaultAddr
+	}
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = l.Close() }() // run has closed it, unless it failed early
+	ns.mu.Lock()
+	ns.bound = l.Addr().String()
+	ns.mu.Unlock()
+	return run(l)
+}
+
+// Stop ends the server. It waits for the messages that are being handled, until
+// ctx ends.
 func (ns *NetworkServer) Stop(ctx context.Context) error {
 	return ns.httpServer.Shutdown(ctx)
 }
 
-// Addr returns the server address.
+// Addr returns the address that the server listens on, with the real port for
+// port 0. Before Start it is ServerConfig.Addr.
 func (ns *NetworkServer) Addr() string {
+	ns.mu.Lock()
+	defer ns.mu.Unlock()
+	if ns.bound != "" {
+		return ns.bound
+	}
 	return ns.httpServer.Addr
 }

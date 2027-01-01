@@ -71,7 +71,7 @@ func TestOldFormatsRefused(t *testing.T) {
 			if name != "adk" {
 				id = "legacy-2"
 			}
-			answer, err := from.operator.Send(context.Background(), origin, wire.Message{ID: id, Recipient: mustDID(t, bob), Role: "user", Payload: []byte(old)})
+			answer, err := peer(t, from, bob, origin).client.Send(context.Background(), origin, wire.Message{ID: id, Recipient: mustDID(t, bob), Role: "user", Payload: []byte(old)})
 			if err != nil || answer.Outcome() != wire.Failure {
 				t.Errorf("outcome %v, %v", answer.Outcome(), err)
 			}
@@ -97,7 +97,7 @@ func post(t *testing.T, url, body string) (*http.Response, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatal(err)
@@ -234,11 +234,11 @@ func TestTamperingRefused(t *testing.T) {
 			to := w.adapterFor(t, bob, testSigner(t, "bob"))
 			w.clock.Advance(2 * time.Minute)
 			var box inbox
-			from.SetRemoteEndpoint(serve(t, to, box.handle, change(f)))
+			toBob := peer(t, from, bob, serve(t, to, box.handle, change(f)))
 			m := text("pay 10")
 			m.MessageID = "m-1"
 			m.ContextID, m.TaskID = ptr("c-1"), ptr("t-1")
-			err := from.SendMessage(context.Background(), m)
+			err := toBob.SendMessage(context.Background(), m)
 			if name == "nothing" {
 				if err != nil || len(box.messages()) != 1 {
 					t.Fatalf("the unchanged message fails: %v", err)
@@ -301,8 +301,7 @@ func TestReplayRefused(t *testing.T) {
 	var box inbox
 	var seen record
 	origin := serve(t, to, box.handle, seen.wrap)
-	from.SetRemoteEndpoint(origin)
-	if err := from.SendMessage(context.Background(), text("once")); err != nil {
+	if err := peer(t, from, bob, origin).SendMessage(context.Background(), text("once")); err != nil {
 		t.Fatal(err)
 	}
 	// Another server of the same agent at the same address must know it too.
@@ -329,8 +328,7 @@ func TestReplayRefusedAfterRestart(t *testing.T) {
 	var box inbox
 	var seen record
 	origin := serve(t, to, box.handle, seen.wrap)
-	from.SetRemoteEndpoint(origin)
-	if err := from.SendMessage(context.Background(), text("once")); err != nil {
+	if err := peer(t, from, bob, origin).SendMessage(context.Background(), text("once")); err != nil {
 		t.Fatal(err)
 	}
 	restarted, err := NewNetworkServer(w.adapterFor(t, bob, testSigner(t, "bob")),
@@ -353,8 +351,7 @@ func TestForgedAnswerRefused(t *testing.T) {
 	from, to := w.pair(t)
 	box := inbox{reply: func(m *types.Message) (*types.Message, error) { return text("re: " + m.MessageID), nil }}
 	var earlier record
-	from.SetRemoteEndpoint(serve(t, to, box.handle, earlier.wrap))
-	if _, err := from.Request(context.Background(), text("first")); err != nil {
+	if _, err := peer(t, from, bob, serve(t, to, box.handle, earlier.wrap)).Request(context.Background(), text("first")); err != nil {
 		t.Fatal(err)
 	}
 	for name, f := range map[string]func(http.ResponseWriter, *httptest.ResponseRecorder){
@@ -383,14 +380,14 @@ func TestForgedAnswerRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var c record
-			from.SetRemoteEndpoint(serve(t, to, box.handle, func(next http.Handler) http.Handler {
+			toBob := peer(t, from, bob, serve(t, to, box.handle, func(next http.Handler) http.Handler {
 				inner := c.wrap(next)
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					inner.ServeHTTP(httptest.NewRecorder(), r)
 					f(w, c.answer)
 				})
 			}))
-			reply, err := from.Request(context.Background(), text("second"))
+			reply, err := toBob.Request(context.Background(), text("second"))
 			if reply != nil || !stderrors.Is(err, core.ErrAuthentication) {
 				t.Errorf("reply %v, error %v", reply, err)
 			}
@@ -424,10 +421,15 @@ func TestPayloadMustAgree(t *testing.T) {
 		"no JSON":         "hello",
 		"trailing data":   good + "{}",
 		"empty":           "",
+		"null":            "null",
+		"null in spaces":  " null\n",
+		"array":           "[" + good + "]",
+		"null part":       replace(`{"kind":"text","text":"x"}`, "null"),
+		"null file":       replace(`{"kind":"text","text":"x"}`, `{"kind":"file","file":null}`),
 	} {
 		t.Run(name, func(t *testing.T) {
 			before := len(box.messages())
-			answer, err := from.operator.Send(context.Background(), origin, wire.Message{
+			answer, err := peer(t, from, bob, origin).client.Send(context.Background(), origin, wire.Message{
 				ID: "m-1", ContextID: "c-1", TaskID: "t-1", Role: "user", Recipient: mustDID(t, bob), Payload: []byte(payload)})
 			if err != nil || answer.Outcome() != wire.Failure || len(answer.Data()) != 0 {
 				t.Errorf("outcome %v, data %q, error %v", answer.Outcome(), answer.Data(), err)
@@ -437,10 +439,18 @@ func TestPayloadMustAgree(t *testing.T) {
 			}
 		})
 	}
-	answer, err := from.operator.Send(context.Background(), origin, wire.Message{
+	answer, err := peer(t, from, bob, origin).client.Send(context.Background(), origin, wire.Message{
 		ID: "m-1", ContextID: "c-1", TaskID: "t-1", Role: "user", Recipient: mustDID(t, bob), Payload: []byte(good)})
 	if err != nil || answer.Outcome() != wire.Success || len(box.messages()) != 1 {
 		t.Errorf("the unchanged message: outcome %v, error %v", answer.Outcome(), err)
+	}
+}
+
+func TestPayloadMustBeAnObject(t *testing.T) {
+	for _, payload := range []string{"", "null", "\t null", "[]", "1", `"{}"`} {
+		if _, err := decodeMessage([]byte(payload), wire.Provenance{}); !stderrors.Is(err, errNoObject) {
+			t.Errorf("payload %q: %v", payload, err)
+		}
 	}
 }
 
@@ -451,7 +461,7 @@ func TestReplyMustBeAMessage(t *testing.T) {
 	from, to := w.pair(t)
 	var answer wire.Response
 	good := `{"messageId":"r-1","taskId":"t-1","role":"agent","kind":"message","parts":[{"kind":"text","text":"x"}]}`
-	from.SetRemoteEndpoint(serve(t, to, (&inbox{}).handle, func(http.Handler) http.Handler {
+	toBob := peer(t, from, bob, serve(t, to, (&inbox{}).handle, func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 			s, err := httpwire.NewServer(to.agent, httpwire.ServerOptions{
 				Origin: "http://" + r.Host, Plaintext: httpwire.PlaintextLoopback,
@@ -465,7 +475,7 @@ func TestReplyMustBeAMessage(t *testing.T) {
 		})
 	}))
 	answer = wire.Response{Outcome: wire.Success, TaskID: "t-1", Data: []byte(good)}
-	if reply, err := from.Request(context.Background(), text("x")); err != nil || reply.MessageID != "r-1" || reply.Security.AgentDID != bob {
+	if reply, err := toBob.Request(context.Background(), text("x")); err != nil || reply.MessageID != "r-1" || reply.Security.AgentDID != bob {
 		t.Fatalf("the good reply: %v, %v", reply, err)
 	}
 	for name, a := range map[string]wire.Response{
@@ -474,11 +484,13 @@ func TestReplyMustBeAMessage(t *testing.T) {
 		"other task":     {Outcome: wire.Success, TaskID: "t-2", Data: []byte(good)},
 		"no task":        {Outcome: wire.Success, Data: []byte(good)},
 		"no message":     {Outcome: wire.Success, Data: []byte("yes")},
+		"null":           {Outcome: wire.Success, Data: []byte("null")},
+		"null part":      {Outcome: wire.Success, TaskID: "t-1", Data: []byte(strings.Replace(good, `{"kind":"text","text":"x"}`, "null", 1))},
 		"own security":   {Outcome: wire.Success, TaskID: "t-1", Data: []byte(strings.Replace(good, "{", `{"security":{"mode":"sage","agentDid":"did:sage:ethereum:carol"},`, 1))},
 		"no parts":       {Outcome: wire.Success, TaskID: "t-1", Data: []byte(strings.Replace(good, `{"kind":"text","text":"x"}`, "", 1))},
 	} {
 		answer = a
-		if reply, err := from.Request(context.Background(), text("x")); err == nil || reply != nil {
+		if reply, err := toBob.Request(context.Background(), text("x")); err == nil || reply != nil {
 			t.Errorf("%s: reply %v, error %v", name, reply, err)
 		}
 	}

@@ -200,3 +200,41 @@ func TestConfigNamesOneNetwork(t *testing.T) {
 		t.Error("no configuration accepted")
 	}
 }
+
+// TestFinalizedBlocks: only a local development chain, which has no finalized
+// block, is read at a block that the network could still drop.
+func TestFinalizedBlocks(t *testing.T) {
+	w := newWorld(t)
+	for network, confirmations := range map[string]uint64{"ethereum": 0, "mainnet": 0, "sepolia": 0, "goerli": 0, "local": 1, "localhost": 1} {
+		cfg := w.config(alice, "keys")
+		cfg.Network = network
+		c, err := FromADKConfig(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		registry, err := registryConfig(c.DID, c.Blockchain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if registry.Confirmations != confirmations || registry.MaxBlockAge != 30*time.Minute {
+			t.Errorf("%s: %d confirmations, blocks up to %v", network, registry.Confirmations, registry.MaxBlockAge)
+		}
+	}
+
+	w.register(bob, listing{signer: testSigner(t, "bob")})
+	for _, n := range w.nodes {
+		n.chain = 11155111
+	}
+	r, err := w.resolver(t, func(c *config.SAGEConfig) { c.Network = "sepolia" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Resolve(context.Background(), bob); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range w.nodes {
+		if got := n.blocks(); got != "finalized" {
+			t.Errorf("the blocks read on a public network: %s", got)
+		}
+	}
+}

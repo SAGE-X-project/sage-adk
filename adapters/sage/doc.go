@@ -48,13 +48,14 @@
 //	    RPCEndpoints:    []string{"https://node-b.example"},
 //	    ContractAddress: "0x...",
 //	    PrivateKeyPath:  "./keys", // directory of the key store
+//	    CacheEnabled:    true,     // as in config.DefaultConfig
 //	}
 //	adapter, err := sage.NewAdapter(cfg, passphrase)
 //
-//	// Send. Without SetRemoteEndpoint the message goes to the endpoint that
-//	// the registry has for the remote agent.
-//	err = adapter.SetRemoteAgent("did:sage:ethereum:other-agent")
-//	reply, err := adapter.Request(ctx, msg)
+//	// Send. Without an Endpoint in the options the message goes to the one
+//	// that the registry has for the remote agent.
+//	peer, err := adapter.Peer("did:sage:ethereum:other-agent", sage.PeerOptions{})
+//	reply, err := peer.Request(ctx, msg)
 //
 //	// Receive.
 //	server, err := sage.NewNetworkServer(adapter, sage.ServerConfig{
@@ -66,9 +67,18 @@
 //
 //   - The nonces of received messages are in memory. For the first minute after
 //     a start, an agent refuses messages, because it cannot know whether it had
-//     received them before. Several processes of one agent need NewAdapterFor
-//     with a replay store that they share.
+//     received them before. Several processes of one agent, or several adapters
+//     in one process, need NewAdapterFor with a replay store that they share.
 //   - Signatures hide nothing. TLS is required, except to a loopback address.
+//   - A message or a reply is at most 1 MiB as JSON in its envelope. A
+//     MessageID, ContextID or TaskID is at most 128 printable ASCII characters.
+//   - 1000 messages of one agent within six minutes, unless
+//     config.SAGEConfig.MaxMessagesPerPeer says more.
+//   - Messages of agents that were not seen before wait in line for the registry
+//     (Limits). See there what a flood of them can still do.
+//   - A key that its owner revoked is used until the block with the revocation is
+//     final, and then for up to CacheTTL. A node that is behind can add to that:
+//     blocks up to 30 minutes old are used.
 //   - The log says why a message was refused; the peer does not learn it.
 //   - Streaming is not implemented, and ReceiveMessage is not either: a
 //     NetworkServer hands its messages to a handler.

@@ -59,8 +59,11 @@ type node struct {
 	clock  clock.Clock
 	chain  uint64
 	agents map[string]listing
-	asked  int // requests
-	reads  int // those for an agent
+	down   bool          // gives no answer
+	age    time.Duration // of the newest block
+	tags   []string      // the blocks that were asked for
+	asked  int           // requests
+	reads  int           // those for an agent
 }
 
 func newNode(t *testing.T, c clock.Clock, agents map[string]listing) *node {
@@ -76,6 +79,13 @@ func (n *node) lookups() int {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.reads
+}
+
+// blocks returns the names of the blocks that were asked for.
+func (n *node) blocks() string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return strings.Join(n.tags, " ")
 }
 
 func (n *node) requests() int {
@@ -96,6 +106,10 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.asked++
+	if n.down {
+		http.Error(w, "down", http.StatusServiceUnavailable)
+		return
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": n.answer(req.Method, req.Params)})
 }
 
@@ -111,10 +125,12 @@ func (n *node) answer(method string, params []json.RawMessage) any {
 			return nil
 		}
 		number := quantity(100)
-		if tag := strings.Trim(string(params[0]), `"`); strings.HasPrefix(tag, "0x") {
+		tag := strings.Trim(string(params[0]), `"`)
+		n.tags = append(n.tags, tag)
+		if strings.HasPrefix(tag, "0x") {
 			number = tag
 		}
-		return map[string]any{"number": number, "timestamp": quantity(uint64(now.Unix())), "hash": "0x" + hex.EncodeToString(word(7))}
+		return map[string]any{"number": number, "timestamp": quantity(uint64(now.Add(-n.age).Unix())), "hash": "0x" + hex.EncodeToString(word(7))}
 	case "eth_getCode":
 		return "0x"
 	case "eth_call":

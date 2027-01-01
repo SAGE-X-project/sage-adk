@@ -59,7 +59,8 @@ an agent that others reach needs an `https` origin and `StartTLS`.
 | `wrong passphrase or changed entry` | `SAGE_KEY_PASSPHRASE` is not the one of the key. |
 | `no such key` | The key store has no key for `SAGE_ADK_SAGE_DID`. |
 | `invalid configuration` | For example one node without `SAGE_ADK_SAGE_SINGLE_TRUSTED_NODE`, or an invalid registry address. |
-| `the remote agent is not authenticated` | Bob refused the message, or the registry has no active agent with the DID of Bob. The log of Bob says more. |
+| `nothing was sent` | The registry does not list Bob, lists Bob as inactive, or could not be read. The rest of the text says which. |
+| `no signed answer of the remote agent` | Bob refused the message, for example in the first minute after a start. The log of Bob says why. |
 
 ## Documentation
 

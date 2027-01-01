@@ -80,16 +80,13 @@ func send(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := adapter.SetRemoteAgent(os.Getenv("REMOTE_DID")); err != nil {
-		return err
-	}
 	// Without REMOTE_ENDPOINT the message goes to the endpoint that the
 	// registry has for the remote agent.
-	adapter.SetRemoteEndpoint(os.Getenv("REMOTE_ENDPOINT"))
-
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	reply, err := adapter.Request(ctx, types.NewMessage(types.MessageRoleUser, []types.Part{
+	peer, err := adapter.Peer(os.Getenv("REMOTE_DID"), sage.PeerOptions{Endpoint: os.Getenv("REMOTE_ENDPOINT")})
+	if err != nil {
+		return err
+	}
+	reply, err := peer.Request(ctx, types.NewMessage(types.MessageRoleUser, []types.Part{
 		types.NewTextPart("Hello Bob, this is Alice."),
 	}))
 	if err != nil {

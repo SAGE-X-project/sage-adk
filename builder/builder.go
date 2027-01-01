@@ -149,9 +149,10 @@ func (b *Builder) WithA2AConfig(cfg *config.A2AConfig) *Builder {
 // Example:
 //
 //	builder.WithSAGEConfig(&config.SAGEConfig{
-//	    DID:             "did:sage:ethereum:0x...",
+//	    DID:             "did:sage:ethereum:my-agent",
 //	    Network:         "ethereum",
-//	    RPCEndpoint:     "https://eth-mainnet.g.alchemy.com/v2/...",
+//	    RPCEndpoint:     "https://node-a.example",
+//	    RPCEndpoints:    []string{"https://node-b.example"},
 //	    ContractAddress: "0x...",
 //	})
 func (b *Builder) WithSAGEConfig(cfg *config.SAGEConfig) *Builder {
@@ -169,15 +170,20 @@ func (b *Builder) WithSAGEConfig(cfg *config.SAGEConfig) *Builder {
 // - Configures the SAGE settings
 // - Loads the configuration into the agent
 //
+// Build does not make a SAGE agent yet and returns errors.ErrNotImplemented. Use
+// sage.NewAdapter and sage.NewNetworkServer of adapters/sage for one.
+//
 // Example:
 //
 //	agent, err := FromSAGEConfig(&config.SAGEConfig{
 //	    Enabled:         true,
-//	    DID:             "did:sage:sepolia:0x123...",
+//	    DID:             "did:sage:ethereum:my-agent",
 //	    Network:         "sepolia",
-//	    RPCEndpoint:     "https://eth-sepolia.g.alchemy.com/v2/...",
-//	    ContractAddress: "0xABC...",
-//	    PrivateKeyPath:  "./keys/agent.pem",
+//	    RPCEndpoint:     "https://node-a.example",
+//	    RPCEndpoints:    []string{"https://node-b.example"},
+//	    ContractAddress: "0x...",
+//	    PrivateKeyPath:  "./keys", // directory of the key store
+//	    CacheEnabled:    true,
 //	}).WithLLM(llm.OpenAI()).Build()
 func FromSAGEConfig(cfg *config.SAGEConfig) *Builder {
 	builder := &Builder{
@@ -267,15 +273,10 @@ func (b *Builder) WithConfig(cfg *config.Config) *Builder {
 	return b
 }
 
-// WithKeyManager sets the key manager for the agent.
+// WithKeyManager has no effect: no agent that Build makes signs messages.
 //
-// The key manager keeps the signing key of the agent in an encrypted store.
-// Required when using SAGE protocol.
-//
-// Example:
-//
-//	km, err := sage.NewKeyManager("./keys")
-//	builder.WithKeyManager(km)
+// Deprecated: sage.NewAdapter of adapters/sage opens the key store in
+// config.SAGEConfig.PrivateKeyPath itself.
 func (b *Builder) WithKeyManager(km *sageadapter.KeyManager) *Builder {
 	b.keyManager = km
 	return b

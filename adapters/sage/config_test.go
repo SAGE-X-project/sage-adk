@@ -41,6 +41,7 @@ func TestFromADKConfig(t *testing.T) {
 				RPCEndpoint:     "https://eth.example.com",
 				ContractAddress: "0xABC",
 				PrivateKeyPath:  "/path/to/key",
+				CacheEnabled:    true,
 				CacheTTL:        1 * time.Hour,
 			},
 			wantErr: false,
@@ -72,6 +73,7 @@ func TestFromADKConfig(t *testing.T) {
 				RPCEndpoints:    []string{"https://sepolia.example.org"},
 				ContractAddress: "0xDEF",
 				PrivateKeyPath:  "keys",
+				CacheEnabled:    true,
 				CacheTTL:        30 * time.Minute,
 			},
 			wantErr: false,
@@ -99,6 +101,7 @@ func TestFromADKConfig(t *testing.T) {
 				RPCEndpoint:     "https://kaia.example.com",
 				ContractAddress: "0xGHI",
 				PrivateKeyPath:  "keys/kaia.key",
+				CacheEnabled:    true,
 			},
 			wantErr: false,
 			check: func(t *testing.T, cfg *Config) {
@@ -122,6 +125,7 @@ func TestFromADKConfig(t *testing.T) {
 				RPCEndpoint:     "http://localhost:8545",
 				ContractAddress: "0xJKL",
 				PrivateKeyPath:  "./keys",
+				CacheEnabled:    true,
 
 				SingleTrustedNode: true,
 			},
@@ -153,6 +157,7 @@ func TestFromADKConfig(t *testing.T) {
 				DID:            "did:sage:ethereum:0x123",
 				RPCEndpoint:    "https://eth.example.com",
 				PrivateKeyPath: "/path/to/keys",
+				CacheEnabled:   true,
 			},
 			wantErr: true,
 		},
@@ -162,6 +167,7 @@ func TestFromADKConfig(t *testing.T) {
 				Network:        "ethereum",
 				RPCEndpoint:    "https://eth.example.com",
 				PrivateKeyPath: "/path/to/key",
+				CacheEnabled:   true,
 			},
 			wantErr: true,
 		},
@@ -180,6 +186,7 @@ func TestFromADKConfig(t *testing.T) {
 				DID:            "did:sage:ethereum:0x123",
 				RPCEndpoint:    "https://eth.example.com",
 				PrivateKeyPath: "/path/to/key",
+				CacheEnabled:   true,
 			},
 			wantErr: true,
 		},
@@ -189,6 +196,7 @@ func TestFromADKConfig(t *testing.T) {
 				DID:            "did:sage:ethereum:0x123",
 				Network:        "ethereum",
 				PrivateKeyPath: "/path/to/key",
+				CacheEnabled:   true,
 			},
 			wantErr: true,
 		},
@@ -218,6 +226,7 @@ func TestConfig_Validate(t *testing.T) {
 		RPCEndpoint:     "https://sepolia.example.com",
 		ContractAddress: "0xABC",
 		PrivateKeyPath:  "/path/to/key",
+		CacheEnabled:    true,
 	}
 
 	tests := []struct {

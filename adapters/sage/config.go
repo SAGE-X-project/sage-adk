@@ -35,6 +35,10 @@ type Config struct {
 	// ADK-specific fields
 	LocalDID       string // The local agent's DID
 	PrivateKeyPath string // Directory of the encrypted key store
+
+	// MaxMessagesPerPeer is how many messages of one agent are accepted within
+	// six minutes.
+	MaxMessagesPerPeer int
 }
 
 // FromADKConfig converts application settings to the ADK adapter options.
@@ -55,6 +59,18 @@ func FromADKConfig(adkCfg *adkconfig.SAGEConfig) (*Config, error) {
 	}
 	if adkCfg.RPCEndpoint == "" {
 		return nil, fmt.Errorf("RPC endpoint is required")
+	}
+
+	// Without a cache, every message would need the registry twice.
+	if !adkCfg.CacheEnabled {
+		return nil, fmt.Errorf("CacheEnabled must be true: records of agents are always cached, for CacheTTL and at most one minute")
+	}
+	maxMessages := adkCfg.MaxMessagesPerPeer
+	if maxMessages == 0 {
+		maxMessages = DefaultMaxMessagesPerPeer
+	}
+	if maxMessages < 0 || maxMessages > maxMessagesPerPeer {
+		return nil, fmt.Errorf("MaxMessagesPerPeer must be between 1 and %d", maxMessagesPerPeer)
 	}
 
 	// Map chain ID from network name
@@ -121,6 +137,8 @@ func FromADKConfig(adkCfg *adkconfig.SAGEConfig) (*Config, error) {
 		Config:         sageCfg,
 		LocalDID:       adkCfg.DID,
 		PrivateKeyPath: adkCfg.PrivateKeyPath,
+
+		MaxMessagesPerPeer: maxMessages,
 	}, nil
 }
 
