@@ -47,7 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking**: an unknown SAGE network is an error and no longer the local one
 - **Breaking**: a setting in the `sage` section of a configuration file that
   `SAGEConfig` does not have is an error, and so is `cache_enabled: false` for the
-  SAGE adapter
+  SAGE adapter. The environment variables `SAGE_HANDSHAKE_ENABLED`,
+  `SAGE_ENCRYPTION_ENABLED` and `SAGE_SIGNATURE_REQUIRED` are an error too, also
+  without SAGE.
 - **Breaking**: the clients in `client` return `ErrNotImplemented` for SAGE, in the
   SAGE mode and for a message with SAGE metadata. They cannot sign.
 - **Breaking**: `message.Router` gives a message that names its signer to the handler

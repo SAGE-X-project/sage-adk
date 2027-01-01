@@ -575,6 +575,15 @@ func TestLoadFromFile_UnknownSAGESettings(t *testing.T) {
 			t.Errorf("YAML with %s: %v", name, err)
 		}
 	}
+	for _, key := range []string{"1", "true", "null", "1.5", "2027-01-01"} {
+		err := load("c.yaml", head+"  encryption_enabled: true\n  "+key+": x\n")
+		if err == nil || !strings.Contains(err.Error(), "sage.encryption_enabled") {
+			t.Errorf("YAML with the key %s, which is no string: %v", key, err)
+		}
+	}
+	if err := load("c.yaml", head+"  1: x\n"); err == nil || !strings.Contains(err.Error(), "sage.1") {
+		t.Errorf("YAML with only such a key: %v", err)
+	}
 	if err := load("c.yaml", head+"  rpc_endpoints: [https://node.example]\n  max_messages_per_peer: 5000\n"); err != nil {
 		t.Errorf("YAML with known settings: %v", err)
 	}
@@ -601,12 +610,11 @@ func TestLoadEnv_SAGESettings(t *testing.T) {
 	for _, name := range []string{"SAGE_ENCRYPTION_ENABLED", "SAGE_HANDSHAKE_ENABLED", "SAGE_SIGNATURE_REQUIRED"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(name, "true")
-			if err := DefaultConfig().LoadEnv(); err != nil {
-				t.Errorf("without SAGE: %v", err)
-			}
-			t.Setenv("SAGE_ADK_SAGE_ENABLED", "true")
-			if err := DefaultConfig().LoadEnv(); err == nil || !strings.Contains(err.Error(), name) {
-				t.Errorf("with SAGE: %v", err)
+			for _, enabled := range []string{"", "true"} {
+				t.Setenv("SAGE_ADK_SAGE_ENABLED", enabled)
+				if err := DefaultConfig().LoadEnv(); err == nil || !strings.Contains(err.Error(), name) {
+					t.Errorf("SAGE enabled %q: %v", enabled, err)
+				}
 			}
 		})
 	}

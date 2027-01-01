@@ -67,7 +67,7 @@ err = server.StartTLS("cert.pem", "key.pem")
 - **상대 주소**: 보통은 레지스트리에 적힌 주소로 보낸다. `PeerOptions.Endpoint` 로 주소를 직접 정하면 사설 주소에도 접속하므로, 상대가 알려 준 주소를 그대로 넣으면 안 된다.
 - **사설 인증서**: 상대의 TLS 인증서를 사설 기관이 발급했으면 `PeerOptions.RootCAs` 에 그 기관의 인증서를 넣는다.
 - **캐시**: 레지스트리에서 읽은 기록은 `CacheTTL` 동안, 길어도 1분만 쓴다. 캐시는 끌 수 없어서 `CacheEnabled` 가 `false` 이면 어댑터를 만들지 못한다.
-- **모르는 설정**: 설정 파일의 `sage` 절에 없는 이름이 있으면 읽기를 거절한다. 예전 버전의 `encryption_enabled` 같은 이름을 조용히 넘기면, 쓴 사람이 일어나지 않는 일을 믿게 되기 때문이다.
+- **모르는 설정**: 설정 파일의 `sage` 절에 없는 이름이 있으면 읽기를 거절한다. 예전 버전의 `encryption_enabled` 같은 이름을 조용히 넘기면, 쓴 사람이 일어나지 않는 일을 믿게 되기 때문이다. 환경 변수 `SAGE_ENCRYPTION_ENABLED`, `SAGE_HANDSHAKE_ENABLED`, `SAGE_SIGNATURE_REQUIRED` 도 SAGE 를 켰는지와 상관없이 거절한다.
 
 바꿀 수 있는 값과 기본값은 다음과 같다.
 

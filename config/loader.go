@@ -94,11 +94,10 @@ func checkSAGESettings(data []byte, decode func([]byte, any) error, same func(ke
 	}
 	var unknown []string
 	for name, value := range file {
-		section, ok := value.(map[string]any)
-		if !ok || !same(name, "sage") {
+		if !same(name, "sage") {
 			continue
 		}
-		for key := range section {
+		for _, key := range settingNames(value) {
 			if !slices.ContainsFunc(sageSettings(), func(known string) bool { return same(key, known) }) {
 				unknown = append(unknown, "sage."+key)
 			}
@@ -109,6 +108,23 @@ func checkSAGESettings(data []byte, decode func([]byte, any) error, same func(ke
 	}
 	slices.Sort(unknown)
 	return fmt.Errorf("unknown SAGE settings %s (%s)", strings.Join(unknown, ", "), noProtection)
+}
+
+// settingNames returns the names in a section. YAML allows names that are not
+// strings, and a section with one of them is a map of another type.
+func settingNames(section any) []string {
+	var names []string
+	switch s := section.(type) {
+	case map[string]any:
+		for key := range s {
+			names = append(names, key)
+		}
+	case map[any]any:
+		for key := range s {
+			names = append(names, fmt.Sprint(key))
+		}
+	}
+	return names
 }
 
 // sageSettings returns the names of the settings in the sage section.
@@ -176,12 +192,11 @@ func (c *Config) LoadEnv() error {
 		}
 		c.SAGE.MaxMessagesPerPeer = n
 	}
-	if c.SAGE.Enabled {
-		// Names from the .env.example of earlier versions.
-		for _, name := range []string{"SAGE_HANDSHAKE_ENABLED", "SAGE_ENCRYPTION_ENABLED", "SAGE_SIGNATURE_REQUIRED"} {
-			if os.Getenv(name) != "" {
-				return fmt.Errorf("%s is not a setting: remove it (%s)", name, noProtection)
-			}
+	// Names from the .env.example of earlier versions. A host can make a SAGE
+	// adapter without SAGE_ADK_SAGE_ENABLED, so they are refused in any case.
+	for _, name := range []string{"SAGE_HANDSHAKE_ENABLED", "SAGE_ENCRYPTION_ENABLED", "SAGE_SIGNATURE_REQUIRED"} {
+		if os.Getenv(name) != "" {
+			return fmt.Errorf("%s is not a setting: remove it (%s)", name, noProtection)
 		}
 	}
 
