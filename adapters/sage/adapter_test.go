@@ -18,641 +18,476 @@
 package sage
 
 import (
+	"bytes"
 	"context"
-	"crypto/ed25519"
+	"encoding/json"
+	stderrors "errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/sage-x-project/sage-adk/config"
+	"github.com/sage-x-project/sage/adapters/keystore/file"
+	"github.com/sage-x-project/sage/core"
+	"github.com/sage-x-project/sage/core/fetch"
+	"github.com/sage-x-project/sage/core/httpwire"
+	"github.com/sage-x-project/sage/core/secret"
+	"github.com/sage-x-project/sage/core/wire"
+
+	"github.com/sage-x-project/sage-adk/core/message"
+	"github.com/sage-x-project/sage-adk/core/protocol"
+	"github.com/sage-x-project/sage-adk/pkg/errors"
 	"github.com/sage-x-project/sage-adk/pkg/types"
 )
 
-func TestNewAdapter_Success(t *testing.T) {
-	cfg := &config.SAGEConfig{
-		Enabled: true,
-		Network: "ethereum",
-		DID:     "did:sage:eth:0x1234567890abcdef",
-	}
+// TestConfiguredAgents is the whole way: two agents from their configuration,
+// with encrypted keys and a registry that both read, a signed message and a
+// signed reply.
+func TestConfiguredAgents(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.configured(t, w.config(alice, keyDir(t))), w.configured(t, w.config(bob, keyDir(t)))
+	w.clock.Advance(2 * time.Minute)
 
-	adapter, err := NewAdapter(cfg)
+	box := inbox{reply: func(m *types.Message) (*types.Message, error) {
+		reply := types.NewMessage(types.MessageRoleAgent, []types.Part{types.NewTextPart("re: " + textOf(t, m))})
+		reply.ContextID, reply.TaskID = m.ContextID, m.TaskID
+		return reply, nil
+	}}
+	toBob := peer(t, from, bob, serve(t, to, box.handle, nil))
+
+	question := text("how much?")
+	question.ContextID, question.TaskID = ptr("c-1"), ptr("t-1")
+	question.Metadata = map[string]interface{}{"k": "v"}
+	before, err := json.Marshal(question)
 	if err != nil {
-		t.Fatalf("NewAdapter() error = %v", err)
+		t.Fatal(err)
 	}
-
-	if adapter == nil {
-		t.Fatal("NewAdapter() should not return nil")
-	}
-
-	if adapter.Name() != "sage" {
-		t.Errorf("Name() = %v, want sage", adapter.Name())
-	}
-}
-
-func TestNewAdapter_MissingDID(t *testing.T) {
-	cfg := &config.SAGEConfig{
-		Enabled: true,
-		Network: "ethereum",
-		DID:     "",
-	}
-
-	_, err := NewAdapter(cfg)
-	if err == nil {
-		t.Error("NewAdapter() should return error when DID is missing")
-	}
-}
-
-func TestAdapter_Name(t *testing.T) {
-	cfg := &config.SAGEConfig{
-		Enabled: true,
-		Network: "ethereum",
-		DID:     "did:sage:eth:0x1234567890abcdef",
-	}
-
-	adapter, _ := NewAdapter(cfg)
-	if adapter.Name() != "sage" {
-		t.Errorf("Name() = %v, want sage", adapter.Name())
-	}
-}
-
-func TestAdapter_SupportsStreaming(t *testing.T) {
-	cfg := &config.SAGEConfig{
-		Enabled: true,
-		Network: "ethereum",
-		DID:     "did:sage:eth:0x1234567890abcdef",
-	}
-
-	adapter, _ := NewAdapter(cfg)
-
-	// Streaming not supported in Phase 1
-	if adapter.SupportsStreaming() {
-		t.Error("SupportsStreaming() should return false in Phase 1")
-	}
-}
-
-func TestAdapter_SendMessage_WithoutEndpoint(t *testing.T) {
-	cfg := &config.SAGEConfig{
-		Enabled: true,
-		Network: "ethereum",
-		DID:     "did:sage:eth:0x1234567890abcdef",
-	}
-
-	adapter, _ := NewAdapter(cfg)
-	msg := types.NewMessage(
-		types.MessageRoleUser,
-		[]types.Part{types.NewTextPart("test")},
-	)
-
-	// SendMessage without endpoint should prepare message only (no error)
-	err := adapter.SendMessage(context.Background(), msg)
+	reply, err := toBob.Request(context.Background(), question)
 	if err != nil {
-		t.Errorf("SendMessage() without endpoint should succeed: %v", err)
+		t.Fatal(err)
 	}
-
-	// Verify message was prepared
-	if msg.Security == nil {
-		t.Error("Message security metadata should be added")
+	if got := textOf(t, reply); got != "re: how much?" || *reply.TaskID != "t-1" {
+		t.Errorf("reply %q", got)
 	}
-}
-
-func TestAdapter_ReceiveMessage_NotImplemented(t *testing.T) {
-	cfg := &config.SAGEConfig{
-		Enabled: true,
-		Network: "ethereum",
-		DID:     "did:sage:eth:0x1234567890abcdef",
+	if reply.Security == nil || reply.Security.Mode != types.ProtocolModeSAGE || reply.Security.AgentDID != bob {
+		t.Errorf("the reply does not name its signer: %+v", reply.Security)
 	}
-
-	adapter, _ := NewAdapter(cfg)
-
-	// ReceiveMessage not implemented in Phase 1
-	_, err := adapter.ReceiveMessage(context.Background())
-	if err == nil {
-		t.Error("ReceiveMessage() should return error (not implemented)")
+	got := box.messages()
+	if len(got) != 1 {
+		t.Fatalf("%d messages", len(got))
 	}
-}
-
-func TestAdapter_Verify_MissingSecurityMetadata(t *testing.T) {
-	cfg := &config.SAGEConfig{
-		Enabled: true,
-		Network: "ethereum",
-		DID:     "did:sage:eth:0x1234567890abcdef",
+	if s := got[0].Security; s == nil || s.Mode != types.ProtocolModeSAGE || s.AgentDID != alice || !s.Timestamp.Equal(testNow.Add(2*time.Minute)) {
+		t.Errorf("the message does not name its signer: %+v", s)
 	}
-
-	adapter, _ := NewAdapter(cfg)
-	msg := types.NewMessage(
-		types.MessageRoleUser,
-		[]types.Part{types.NewTextPart("test")},
-	)
-
-	// Message without security metadata should fail
-	err := adapter.Verify(context.Background(), msg)
-	if err == nil {
-		t.Error("Verify() should return error when security metadata is missing")
+	got[0].Security = nil
+	after, err := json.Marshal(got[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Errorf("sent %s, got %s", before, after)
+	}
+	if question.Security != nil {
+		t.Error("the message of the caller was changed")
 	}
 }
 
-func TestAdapter_Stream_NotImplemented(t *testing.T) {
-	cfg := &config.SAGEConfig{
-		Enabled: true,
-		Network: "ethereum",
-		DID:     "did:sage:eth:0x1234567890abcdef",
+func TestNewAdapterRefuses(t *testing.T) {
+	w := newWorld(t)
+	pass := secret.From([]byte("correct horse"))
+	dir := keyDir(t)
+	km, err := NewKeyManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := km.Generate(alice, pass); err != nil {
+		t.Fatal(err)
+	}
+	pem := filepath.Join(t.TempDir(), "agent.pem")
+	if err := os.WriteFile(pem, []byte("-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	adapter, _ := NewAdapter(cfg)
-
-	fn := func(chunk string) error {
-		return nil
+	// The registry is one of Ethereum and lists no agent of another chain.
+	solana := "did:sage:solana:alice"
+	if _, err := km.Generate(solana, pass); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewAdapter(w.config(solana, dir), pass); err == nil {
+		t.Error("an agent of Solana accepted")
 	}
 
-	// Streaming not implemented in Phase 1
-	err := adapter.Stream(context.Background(), fn)
-	if err == nil {
-		t.Error("Stream() should return error (not implemented)")
+	good := w.config(alice, dir)
+	if _, err := NewAdapter(good, pass); err != nil {
+		t.Fatalf("the good configuration: %v", err)
 	}
-}
-
-func TestAdapter_Verify_InvalidProtocolMode(t *testing.T) {
-	cfg := &config.SAGEConfig{
-		Enabled: true,
-		Network: "ethereum",
-		DID:     "did:sage:eth:0x1234567890abcdef",
+	if _, err := NewAdapter(nil, pass); err == nil {
+		t.Error("no configuration accepted")
 	}
-
-	adapter, _ := NewAdapter(cfg)
-	msg := types.NewMessage(
-		types.MessageRoleUser,
-		[]types.Part{types.NewTextPart("test")},
-	)
-
-	// Set A2A protocol mode (should fail for SAGE adapter)
-	msg.Security = &types.SecurityMetadata{
-		Mode:      types.ProtocolModeA2A,
-		AgentDID:  "did:sage:eth:0xABC",
-		Nonce:     "test_nonce",
-		Timestamp: time.Now(),
+	if _, err := NewAdapter(good, secret.From([]byte("wrong"))); !stderrors.Is(err, file.ErrDecrypt) {
+		t.Errorf("wrong passphrase: %v", err)
 	}
-
-	err := adapter.Verify(context.Background(), msg)
-	if err == nil {
-		t.Error("Verify() should return error for wrong protocol mode")
+	if _, err := NewAdapter(good, secret.Bytes{}); !stderrors.Is(err, file.ErrPassphrase) {
+		t.Errorf("no passphrase: %v", err)
 	}
-}
-
-func TestAdapter_Verify_ExpiredTimestamp(t *testing.T) {
-	cfg := &config.SAGEConfig{
-		Enabled: true,
-		Network: "ethereum",
-		DID:     "did:sage:eth:0x1234567890abcdef",
-	}
-
-	adapter, _ := NewAdapter(cfg)
-	msg := types.NewMessage(
-		types.MessageRoleUser,
-		[]types.Part{types.NewTextPart("test")},
-	)
-
-	// Set timestamp 10 minutes in the past (should fail with 5 min tolerance)
-	msg.Security = &types.SecurityMetadata{
-		Mode:      types.ProtocolModeSAGE,
-		AgentDID:  "did:sage:eth:0xABC",
-		Nonce:     "test_nonce_123",
-		Timestamp: time.Now().Add(-10 * time.Minute),
-	}
-
-	err := adapter.Verify(context.Background(), msg)
-	if err == nil {
-		t.Error("Verify() should return error for expired timestamp")
-	}
-}
-
-func TestAdapter_Verify_FutureTimestamp(t *testing.T) {
-	cfg := &config.SAGEConfig{
-		Enabled: true,
-		Network: "ethereum",
-		DID:     "did:sage:eth:0x1234567890abcdef",
-	}
-
-	adapter, _ := NewAdapter(cfg)
-	msg := types.NewMessage(
-		types.MessageRoleUser,
-		[]types.Part{types.NewTextPart("test")},
-	)
-
-	// Set timestamp 10 minutes in the future (should fail with 5 min tolerance)
-	msg.Security = &types.SecurityMetadata{
-		Mode:      types.ProtocolModeSAGE,
-		AgentDID:  "did:sage:eth:0xABC",
-		Nonce:     "test_nonce_456",
-		Timestamp: time.Now().Add(10 * time.Minute),
-	}
-
-	err := adapter.Verify(context.Background(), msg)
-	if err == nil {
-		t.Error("Verify() should return error for future timestamp")
-	}
-}
-
-func TestAdapter_Verify_ReplayAttack(t *testing.T) {
-	cfg := &config.SAGEConfig{
-		Enabled: true,
-		Network: "ethereum",
-		DID:     "did:sage:eth:0x1234567890abcdef",
-	}
-
-	adapter, _ := NewAdapter(cfg)
-
-	// Create message with same nonce
-	nonce := "test_nonce_replay"
-
-	msg1 := types.NewMessage(
-		types.MessageRoleUser,
-		[]types.Part{types.NewTextPart("test1")},
-	)
-	msg1.Security = &types.SecurityMetadata{
-		Mode:      types.ProtocolModeSAGE,
-		AgentDID:  "did:sage:eth:0xABC",
-		Nonce:     nonce,
-		Timestamp: time.Now(),
-	}
-
-	msg2 := types.NewMessage(
-		types.MessageRoleUser,
-		[]types.Part{types.NewTextPart("test2")},
-	)
-	msg2.Security = &types.SecurityMetadata{
-		Mode:      types.ProtocolModeSAGE,
-		AgentDID:  "did:sage:eth:0xABC",
-		Nonce:     nonce, // Same nonce - replay attack
-		Timestamp: time.Now(),
-	}
-
-	// First message should pass nonce check
-	err := adapter.Verify(context.Background(), msg1)
-	// May fail on signature verification, but should pass nonce check
-
-	// Second message with same nonce should fail
-	err = adapter.Verify(context.Background(), msg2)
-	if err == nil {
-		t.Error("Verify() should detect replay attack (duplicate nonce)")
-	}
-}
-
-func TestAdapter_Verify_ValidSecurityMetadata(t *testing.T) {
-	cfg := &config.SAGEConfig{
-		Enabled: true,
-		Network: "ethereum",
-		DID:     "did:sage:eth:0x1234567890abcdef",
-	}
-
-	adapter, _ := NewAdapter(cfg)
-	msg := types.NewMessage(
-		types.MessageRoleUser,
-		[]types.Part{types.NewTextPart("test")},
-	)
-
-	// A SAGE message without a signature is refused, and its nonce is not
-	// consumed, so the real sender can still use it.
-	msg.Security = &types.SecurityMetadata{
-		Mode:      types.ProtocolModeSAGE,
-		AgentDID:  "did:sage:eth:0xABC",
-		Nonce:     "test_nonce_valid",
-		Timestamp: time.Now(),
-		Signature: nil,
-	}
-
-	if err := adapter.Verify(context.Background(), msg); err == nil {
-		t.Error("Verify() accepted a SAGE message without a signature")
-	}
-	if err := adapter.nonceCache.Check("test_nonce_valid"); err != nil {
-		t.Errorf("refused message consumed the nonce: %v", err)
-	}
-}
-
-// ==================== SendMessage Tests ====================
-
-func TestAdapter_SendMessage_NilMessage(t *testing.T) {
-	cfg := &config.SAGEConfig{
-		Enabled: true,
-		Network: "ethereum",
-		DID:     "did:sage:eth:0x1234567890abcdef",
-	}
-
-	adapter, _ := NewAdapter(cfg)
-
-	err := adapter.SendMessage(context.Background(), nil)
-	if err == nil {
-		t.Error("SendMessage() should return error for nil message")
-	}
-}
-
-func TestAdapter_SendMessage_AddsSecurityMetadata(t *testing.T) {
-	cfg := &config.SAGEConfig{
-		Enabled: true,
-		Network: "ethereum",
-		DID:     "did:sage:eth:0x1234567890abcdef",
-	}
-
-	adapter, _ := NewAdapter(cfg)
-	msg := types.NewMessage(
-		types.MessageRoleUser,
-		[]types.Part{types.NewTextPart("test message")},
-	)
-
-	// Message should not have security metadata initially
-	if msg.Security != nil {
-		t.Error("Message should not have security metadata initially")
-	}
-
-	// SendMessage should add security metadata (even though transport fails)
-	_ = adapter.SendMessage(context.Background(), msg)
-
-	// Check that security metadata was added
-	if msg.Security == nil {
-		t.Error("SendMessage() should add security metadata")
-	}
-
-	if msg.Security.Mode != types.ProtocolModeSAGE {
-		t.Errorf("Security mode = %s, want SAGE", msg.Security.Mode)
-	}
-
-	if msg.Security.AgentDID != cfg.DID {
-		t.Errorf("AgentDID = %s, want %s", msg.Security.AgentDID, cfg.DID)
-	}
-
-	if msg.Security.Nonce == "" {
-		t.Error("Nonce should not be empty")
-	}
-
-	if msg.Security.Timestamp.IsZero() {
-		t.Error("Timestamp should not be zero")
-	}
-}
-
-func TestAdapter_SendMessage_UniqueNonces(t *testing.T) {
-	cfg := &config.SAGEConfig{
-		Enabled: true,
-		Network: "ethereum",
-		DID:     "did:sage:eth:0x1234567890abcdef",
-	}
-
-	adapter, _ := NewAdapter(cfg)
-
-	// Send multiple messages and collect nonces
-	nonces := make(map[string]bool)
-	for i := 0; i < 10; i++ {
-		msg := types.NewMessage(
-			types.MessageRoleUser,
-			[]types.Part{types.NewTextPart("test")},
-		)
-
-		_ = adapter.SendMessage(context.Background(), msg)
-
-		if msg.Security != nil {
-			if nonces[msg.Security.Nonce] {
-				t.Error("Duplicate nonce generated")
-			}
-			nonces[msg.Security.Nonce] = true
+	for name, path := range map[string]string{"another agent's store": keyDir(t), "a plain key file": pem, "nothing": ""} {
+		c := w.config(alice, path)
+		if _, err := NewAdapter(c, pass); err == nil {
+			t.Errorf("key store %s accepted", name)
 		}
 	}
-
-	if len(nonces) != 10 {
-		t.Errorf("Expected 10 unique nonces, got %d", len(nonces))
+	for _, name := range []string{"", "alice", "did:sage:alice", "did:sage:sepolia:alice", "did:sage:kaia:0x1", "did:web:alice.example", alice + "#key-1"} {
+		c := w.config(name, dir)
+		if _, err := NewAdapter(c, pass); err == nil {
+			t.Errorf("DID %q accepted", name)
+		}
+	}
+	if _, err := NewAdapterFor(httpwire.Config{}); err == nil {
+		t.Error("an empty agent accepted")
 	}
 }
 
-func TestAdapter_SendMessage_TimestampRecent(t *testing.T) {
-	cfg := &config.SAGEConfig{
-		Enabled: true,
-		Network: "ethereum",
-		DID:     "did:sage:eth:0x1234567890abcdef",
+func TestSendNeedsAPeer(t *testing.T) {
+	w := newWorld(t)
+	from, _ := w.pair(t)
+	toBob := peer(t, from, bob, "")
+	t.Run("nil message", func(t *testing.T) {
+		if err := toBob.SendMessage(context.Background(), nil); !stderrors.Is(err, errors.ErrInvalidInput) {
+			t.Error(err)
+		}
+	})
+	t.Run("invalid message", func(t *testing.T) {
+		if err := toBob.SendMessage(context.Background(), &types.Message{MessageID: "m"}); !stderrors.Is(err, errors.ErrInvalidInput) {
+			t.Error(err)
+		}
+	})
+	t.Run("no endpoint in the registry", func(t *testing.T) {
+		if err := toBob.SendMessage(context.Background(), text("x")); !stderrors.Is(err, errors.ErrConfigurationError) {
+			t.Error(err)
+		}
+	})
+	t.Run("endpoint with a path", func(t *testing.T) {
+		if err := peer(t, from, bob, "http://127.0.0.1:1/sage/message").SendMessage(context.Background(), text("x")); err == nil {
+			t.Error("accepted")
+		}
+	})
+	t.Run("no peer", func(t *testing.T) {
+		if err := from.SendMessage(context.Background(), text("x")); !stderrors.Is(err, errors.ErrNotImplemented) {
+			t.Error(err)
+		}
+	})
+	for _, name := range []string{"", "did:sage:bob", "did:sage:sepolia:bob"} {
+		if _, err := from.Peer(name, PeerOptions{}); !stderrors.Is(err, errors.ErrInvalidInput) {
+			t.Errorf("peer %q: %v", name, err)
+		}
 	}
-
-	adapter, _ := NewAdapter(cfg)
-	msg := types.NewMessage(
-		types.MessageRoleUser,
-		[]types.Part{types.NewTextPart("test")},
-	)
-
-	before := time.Now()
-	_ = adapter.SendMessage(context.Background(), msg)
-	after := time.Now()
-
-	if msg.Security == nil {
-		t.Fatal("Security metadata should be added")
-	}
-
-	// Timestamp should be between before and after
-	if msg.Security.Timestamp.Before(before) || msg.Security.Timestamp.After(after) {
-		t.Error("Timestamp should be recent (between before and after SendMessage)")
-	}
-}
-
-// ==================== Message Signing Tests ====================
-
-func TestAdapter_SendMessage_WithoutPrivateKey_NoSignature(t *testing.T) {
-	cfg := &config.SAGEConfig{
-		Enabled: true,
-		Network: "ethereum",
-		DID:     "did:sage:eth:0x1234567890abcdef",
-		// No PrivateKeyPath - signing should be optional
-	}
-
-	adapter, _ := NewAdapter(cfg)
-	msg := types.NewMessage(
-		types.MessageRoleUser,
-		[]types.Part{types.NewTextPart("test message")},
-	)
-
-	_ = adapter.SendMessage(context.Background(), msg)
-
-	// Security metadata should be added even without signing
-	if msg.Security == nil {
-		t.Fatal("Security metadata should be added")
-	}
-
-	// Signature should be nil when no private key is provided
-	if msg.Security.Signature != nil {
-		t.Error("Signature should be nil when no private key is provided")
+	if _, err := from.Peer(bob, PeerOptions{Timeout: -time.Second}); !stderrors.Is(err, errors.ErrConfigurationError) {
+		t.Errorf("negative timeout: %v", err)
 	}
 }
 
-func TestAdapter_SendMessage_WithPrivateKey_AddsSignature(t *testing.T) {
-	// Create temporary key file for testing
-	tmpDir := t.TempDir()
-	keyPath := tmpDir + "/test-key.jwk"
-
-	// Generate and save test key
-	km := NewKeyManager()
-	keyPair, err := km.Generate()
-	if err != nil {
-		t.Fatalf("Failed to generate key: %v", err)
+// TestRegistryEndpoint: whoever registered the peer chose its endpoint, so it
+// must not reach this machine or its network. An endpoint that the operator
+// sets may.
+func TestRegistryEndpoint(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.pair(t)
+	var box inbox
+	origin := serve(t, to, box.handle, nil)
+	w.register(bob, listing{signer: testSigner(t, "bob"), endpoint: origin})
+	if err := peer(t, from, bob, "").SendMessage(context.Background(), text("x")); !stderrors.Is(err, fetch.ErrAddress) && !stderrors.Is(err, fetch.ErrURL) || !stderrors.Is(err, errors.ErrConfigurationError) {
+		t.Errorf("error %v", err)
 	}
-
-	err = km.SaveToFile(keyPair, keyPath)
-	if err != nil {
-		t.Fatalf("Failed to save key: %v", err)
+	if n := len(box.messages()); n != 0 {
+		t.Fatalf("%d messages arrived", n)
 	}
-
-	// Create adapter with private key
-	cfg := &config.SAGEConfig{
-		Enabled:        true,
-		Network:        "ethereum",
-		DID:            "did:sage:eth:0x1234567890abcdef",
-		PrivateKeyPath: keyPath,
-	}
-
-	adapter, err := NewAdapter(cfg)
-	if err != nil {
-		t.Fatalf("Failed to create adapter: %v", err)
-	}
-
-	msg := types.NewMessage(
-		types.MessageRoleUser,
-		[]types.Part{types.NewTextPart("test message")},
-	)
-
-	_ = adapter.SendMessage(context.Background(), msg)
-
-	// Security metadata should be added
-	if msg.Security == nil {
-		t.Fatal("Security metadata should be added")
-	}
-
-	// Signature should be present when private key is provided
-	if msg.Security.Signature == nil {
-		t.Error("Signature should be present when private key is provided")
-	}
-
-	// Verify signature fields
-	if msg.Security.Signature.Algorithm == "" {
-		t.Error("Signature algorithm should not be empty")
-	}
-
-	if msg.Security.Signature.KeyID == "" {
-		t.Error("Signature key ID should not be empty")
-	}
-
-	if len(msg.Security.Signature.Signature) == 0 {
-		t.Error("Signature bytes should not be empty")
-	}
-
-	if len(msg.Security.Signature.SignedFields) == 0 {
-		t.Error("Signed fields should not be empty")
+	if err := peer(t, from, bob, origin).SendMessage(context.Background(), text("x")); err != nil || len(box.messages()) != 1 {
+		t.Errorf("error %v", err)
 	}
 }
 
-func TestAdapter_SendMessage_SignedMessageCanBeVerified(t *testing.T) {
-	// Create temporary key file for testing
-	tmpDir := t.TempDir()
-	keyPath := tmpDir + "/test-key.jwk"
-
-	// Generate and save test key
-	km := NewKeyManager()
-	keyPair, err := km.Generate()
-	if err != nil {
-		t.Fatalf("Failed to generate key: %v", err)
-	}
-
-	err = km.SaveToFile(keyPair, keyPath)
-	if err != nil {
-		t.Fatalf("Failed to save key: %v", err)
-	}
-
-	// Create adapter with private key
-	cfg := &config.SAGEConfig{
-		Enabled:        true,
-		Network:        "ethereum",
-		DID:            "did:sage:eth:0x1234567890abcdef",
-		PrivateKeyPath: keyPath,
-	}
-
-	adapter, err := NewAdapter(cfg)
-	if err != nil {
-		t.Fatalf("Failed to create adapter: %v", err)
-	}
-
-	// Create and sign message
-	msg := types.NewMessage(
-		types.MessageRoleUser,
-		[]types.Part{types.NewTextPart("test message")},
-	)
-
-	_ = adapter.SendMessage(context.Background(), msg)
-
-	// Verify that signature was added
-	if msg.Security == nil || msg.Security.Signature == nil {
-		t.Fatal("Message should have security metadata with signature")
-	}
-
-	// Extract public key for verification
-	privateKey, err := km.ExtractEd25519PrivateKey(keyPair)
-	if err != nil {
-		t.Fatalf("Failed to extract private key: %v", err)
-	}
-
-	publicKey, ok := privateKey.Public().(ed25519.PublicKey)
-	if !ok {
-		t.Fatal("Failed to convert public key to ed25519.PublicKey")
-	}
-
-	// Verify signature using signing manager
-	signingManager := NewSigningManager()
-	signatureEnvelope := &SignatureEnvelope{
-		Algorithm: string(msg.Security.Signature.Algorithm),
-		KeyID:     msg.Security.Signature.KeyID,
-		Value:     base64Encode(msg.Security.Signature.Signature),
-	}
-
-	err = signingManager.VerifySignature(msg, signatureEnvelope, publicKey)
-	if err != nil {
-		t.Errorf("Signature verification failed: %v", err)
+// TestUnknownAgentsRefused: for the server, only an active agent of the one configured
+// registry gets through, and no failed lookup falls back to anything.
+func TestUnknownAgentsRefused(t *testing.T) {
+	for name, edit := range map[string]func(w *world){
+		"not registered": func(w *world) {
+			for _, n := range w.nodes {
+				n.mu.Lock()
+				delete(n.agents, alice)
+				n.mu.Unlock()
+			}
+		},
+		"inactive": func(w *world) {
+			w.register(alice, listing{signer: testSigner(t, "alice"), inactive: true})
+		},
+		"another key": func(w *world) { w.register(alice, listing{signer: testSigner(t, "mallory")}) },
+		"registered on another chain": func(w *world) {
+			w.register(alice, listing{signer: testSigner(t, "alice"), chain: 1})
+		},
+		"nothing but old blocks": func(w *world) {
+			for _, n := range w.nodes {
+				n.mu.Lock()
+				n.age = 31 * time.Minute
+				n.mu.Unlock()
+			}
+		},
+		"nodes on another network": func(w *world) {
+			for _, n := range w.nodes {
+				n.mu.Lock()
+				n.chain = 11155111
+				n.mu.Unlock()
+			}
+		},
+		"one node disagrees": func(w *world) {
+			w.nodes[1].mu.Lock()
+			w.nodes[1].agents[alice] = listing{signer: testSigner(t, "mallory")}
+			w.nodes[1].mu.Unlock()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The sender reads a registry of its own, where nothing is wrong, so
+			// that the message leaves and the server has to refuse it.
+			away, w := twins(t)
+			from, to := away.agent(t, alice), w.agent(t, bob)
+			away.register(bob, listing{signer: testSigner(t, "bob")})
+			w.register(alice, listing{signer: testSigner(t, "alice")})
+			w.clock.Advance(2 * time.Minute)
+			var box inbox
+			var seen record
+			toBob := peer(t, from, bob, serve(t, to, box.handle, seen.wrap))
+			edit(w)
+			if err := toBob.SendMessage(context.Background(), text("x")); !stderrors.Is(err, errors.ErrSignatureInvalid) {
+				t.Errorf("error %v", err)
+			}
+			if seen.answer == nil || seen.answer.Body.String() != wire.FailureBody {
+				t.Errorf("the server answered %v", seen.answer)
+			}
+			if n := len(box.messages()); n != 0 {
+				t.Errorf("the handler got %d messages", n)
+			}
+			if w.requests() == 0 {
+				t.Error("the server did not ask its registry")
+			}
+		})
 	}
 }
 
-func TestAdapter_SendMessage_SignatureKeyID_MatchesDID(t *testing.T) {
-	// Create temporary key file for testing
-	tmpDir := t.TempDir()
-	keyPath := tmpDir + "/test-key.jwk"
+// TestNothingSentToUnknownPeer: a message does not leave for an agent that the
+// registry does not list as active, also when the operator set its address.
+func TestNothingSentToUnknownPeer(t *testing.T) {
+	for name, l := range map[string]listing{
+		"inactive":         {signer: testSigner(t, "bob"), inactive: true},
+		"on another chain": {signer: testSigner(t, "bob"), chain: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			from, to := w.pair(t)
+			var box inbox
+			toBob := peer(t, from, bob, serve(t, to, box.handle, nil))
+			w.register(bob, l)
+			if err := toBob.SendMessage(context.Background(), text("x")); !stderrors.Is(err, core.ErrAuthentication) {
+				t.Errorf("error %v", err)
+			}
+			if n := len(box.messages()); n != 0 {
+				t.Errorf("%d messages arrived", n)
+			}
+		})
+	}
+}
 
-	// Generate and save test key
-	km := NewKeyManager()
-	keyPair, err := km.Generate()
+func TestPeerThatSaysNo(t *testing.T) {
+	w := newWorld(t)
+	var logged bytes.Buffer
+	w.log = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	from, to := w.pair(t)
+	secretText := "password 1234"
+	box := inbox{reply: func(*types.Message) (*types.Message, error) { return nil, stderrors.New(secretText) }}
+	var seen record
+	toBob := peer(t, from, bob, serve(t, to, box.handle, seen.wrap))
+	reply, err := toBob.Request(context.Background(), text("my payload"))
+	if err == nil || reply != nil || stderrors.Is(err, core.ErrAuthentication) {
+		t.Fatalf("reply %v, error %v", reply, err)
+	}
+	if strings.Contains(seen.answer.Body.String(), "cGFzc3dvcmQ") || strings.Contains(seen.answer.Body.String(), secretText) || strings.Contains(err.Error(), secretText) {
+		t.Errorf("the error of the handler reached the peer: %s", seen.answer.Body)
+	}
+	if strings.Contains(logged.String(), secretText) || strings.Contains(logged.String(), "my payload") {
+		t.Errorf("the log holds the message: %s", &logged)
+	}
+	if !strings.Contains(logged.String(), "handler failed") {
+		t.Errorf("the failure is not in the log: %s", &logged)
+	}
+
+	t.Run("invalid reply", func(t *testing.T) {
+		box.reply = func(*types.Message) (*types.Message, error) { return &types.Message{}, nil }
+		if reply, err := toBob.Request(context.Background(), text("x")); err == nil || reply != nil {
+			t.Errorf("reply %v, error %v", reply, err)
+		}
+	})
+}
+
+func TestNothingToVerifyInAMessage(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.pair(t)
+	var box inbox
+	toBob := peer(t, from, bob, serve(t, to, box.handle, nil))
+	claimed := text("x")
+	claimed.Security = &types.SecurityMetadata{Mode: types.ProtocolModeA2A, AgentDID: "did:sage:ethereum:carol"}
+	if err := toBob.SendMessage(context.Background(), claimed); err != nil {
+		t.Fatalf("a message with security metadata of its own: %v", err)
+	}
+	if got := box.messages()[0].Security.AgentDID; got != alice {
+		t.Errorf("the message names %s as its signer", got)
+	}
+	for name, m := range map[string]*types.Message{"nil": nil, "plain": text("x"), "delivered": box.messages()[0]} {
+		if err := to.Verify(context.Background(), m); !stderrors.Is(err, errors.ErrSignatureInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// TestRouterAsHandler: a router takes the messages of a server, because the
+// adapter vouches for the one that it delivers, where it delivers it, and for no
+// other.
+func TestRouterAsHandler(t *testing.T) {
+	for _, mode := range []protocol.ProtocolMode{protocol.ProtocolAuto, protocol.ProtocolSAGE} {
+		w := newWorld(t)
+		from, to := w.pair(t)
+		r := message.NewRouter(mode)
+		if err := r.RegisterAdapter(to); err != nil {
+			t.Fatal(err)
+		}
+		r.SetHandler(func(ctx context.Context, m *types.Message) (*types.Message, error) {
+			if err := to.Verify(ctx, m); err != nil {
+				t.Errorf("the delivered message: %v", err)
+			}
+			copied, renamed := *m, *m
+			for name, c := range map[string]struct {
+				ctx context.Context
+				by  *Adapter
+				msg *types.Message
+			}{
+				"no message":             {ctx, to, nil},
+				"another message":        {ctx, to, text("x")},
+				"a copy":                 {ctx, to, &copied},
+				"outside of the handler": {context.Background(), to, m},
+				"another adapter":        {ctx, from, m},
+			} {
+				if err := c.by.Verify(c.ctx, c.msg); !stderrors.Is(err, errors.ErrSignatureInvalid) {
+					t.Errorf("%s: %v", name, err)
+				}
+			}
+			m.Security = &types.SecurityMetadata{Mode: types.ProtocolModeSAGE, AgentDID: carol}
+			if err := to.Verify(ctx, m); !stderrors.Is(err, errors.ErrSignatureInvalid) {
+				t.Errorf("with another signer: %v", err)
+			}
+			m.Security = nil
+			if err := to.Verify(ctx, m); !stderrors.Is(err, errors.ErrSignatureInvalid) {
+				t.Errorf("without a signer: %v", err)
+			}
+			*m = renamed
+			return text("re: " + textOf(t, m)), nil
+		})
+		reply, err := peer(t, from, bob, serve(t, to, r.Route, nil)).Request(context.Background(), text("x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := textOf(t, reply); got != "re: x" {
+			t.Errorf("reply %q", got)
+		}
+		forged := text("x")
+		forged.Security = &types.SecurityMetadata{Mode: types.ProtocolModeSAGE, AgentDID: bob}
+		if _, err := r.Route(context.Background(), forged); !stderrors.Is(err, errors.ErrSignatureInvalid) {
+			t.Errorf("a message that nobody verified: %v", err)
+		}
+	}
+}
+
+func TestAdapterProtocol(t *testing.T) {
+	w := newWorld(t)
+	var a protocol.ProtocolAdapter = w.agent(t, alice)
+	if a.Name() != "sage" || a.SupportsStreaming() {
+		t.Errorf("name %s, streaming %v", a.Name(), a.SupportsStreaming())
+	}
+	if _, err := a.ReceiveMessage(context.Background()); !stderrors.Is(err, errors.ErrNotImplemented) {
+		t.Errorf("ReceiveMessage: %v", err)
+	}
+	if err := a.Stream(context.Background(), func(string) error { return nil }); !stderrors.Is(err, errors.ErrNotImplemented) {
+		t.Errorf("Stream: %v", err)
+	}
+}
+
+func TestNetworkServer(t *testing.T) {
+	w := newWorld(t)
+	a := w.agent(t, alice)
+	handle := (&inbox{}).handle
+	for name, f := range map[string]func() (*NetworkServer, error){
+		"no adapter": func() (*NetworkServer, error) {
+			return NewNetworkServer(nil, ServerConfig{Origin: "https://a.example"}, handle)
+		},
+		"no handler": func() (*NetworkServer, error) {
+			return NewNetworkServer(a, ServerConfig{Origin: "https://a.example"}, nil)
+		},
+		"no origin": func() (*NetworkServer, error) { return NewNetworkServer(a, ServerConfig{}, handle) },
+		"path": func() (*NetworkServer, error) {
+			return NewNetworkServer(a, ServerConfig{Origin: "https://a.example/sage"}, handle)
+		},
+		"plain HTTP": func() (*NetworkServer, error) {
+			return NewNetworkServer(a, ServerConfig{Origin: "http://127.0.0.1:1"}, handle)
+		},
+		"plain HTTP on the network": func() (*NetworkServer, error) {
+			return NewNetworkServer(a, ServerConfig{Origin: "http://a.example", Plaintext: httpwire.PlaintextLoopback}, handle)
+		},
+	} {
+		if _, err := f(); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	ns, err := NewNetworkServer(a, ServerConfig{Addr: "127.0.0.1:0", Origin: "https://a.example"}, handle)
 	if err != nil {
-		t.Fatalf("Failed to generate key: %v", err)
+		t.Fatal(err)
+	}
+	if ns.Addr() != "127.0.0.1:0" {
+		t.Errorf("address %s", ns.Addr())
+	}
+	// Start serves without TLS, so it must not run when nothing allows that.
+	started := make(chan error, 1)
+	go func() { started <- ns.Start() }()
+	select {
+	case err := <-started:
+		if !stderrors.Is(err, errors.ErrConfigurationError) {
+			t.Errorf("Start: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("Start serves without TLS")
+		_ = ns.Stop(context.Background())
+	}
+	if err := ns.StartTLS("missing.crt", "missing.key"); err == nil {
+		t.Error("StartTLS without a certificate")
 	}
 
-	err = km.SaveToFile(keyPair, keyPath)
+	plain, err := NewNetworkServer(a, ServerConfig{Addr: "127.0.0.1:0", Origin: "http://127.0.0.1:1", Plaintext: httpwire.PlaintextLoopback}, handle)
 	if err != nil {
-		t.Fatalf("Failed to save key: %v", err)
+		t.Fatal(err)
+	}
+	go func() { started <- plain.Start() }()
+	if err := plain.Stop(context.Background()); err != nil {
+		t.Error(err)
+	}
+	if err := <-started; !stderrors.Is(err, http.ErrServerClosed) {
+		t.Errorf("Start after Stop: %v", err)
 	}
 
-	// Create adapter with private key
-	did := "did:sage:eth:0x1234567890abcdef"
-	cfg := &config.SAGEConfig{
-		Enabled:        true,
-		Network:        "ethereum",
-		DID:            did,
-		PrivateKeyPath: keyPath,
-	}
-
-	adapter, err := NewAdapter(cfg)
+	origin := serve(t, a, handle, nil)
+	resp, err := http.Get(origin + "/health")
 	if err != nil {
-		t.Fatalf("Failed to create adapter: %v", err)
+		t.Fatal(err)
 	}
-
-	msg := types.NewMessage(
-		types.MessageRoleUser,
-		[]types.Part{types.NewTextPart("test message")},
-	)
-
-	_ = adapter.SendMessage(context.Background(), msg)
-
-	// Verify key ID matches DID pattern
-	if msg.Security == nil || msg.Security.Signature == nil {
-		t.Fatal("Message should have security metadata with signature")
-	}
-
-	expectedKeyID := did + "#key-1"
-	if msg.Security.Signature.KeyID != expectedKeyID {
-		t.Errorf("Key ID = %s, want %s", msg.Security.Signature.KeyID, expectedKeyID)
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("health %d", resp.StatusCode)
 	}
 }

@@ -70,7 +70,7 @@ Configure the client with functional options:
 
 	client, err := client.NewClient(
 	    "http://localhost:8080",
-	    client.WithProtocol(protocol.ProtocolSAGE),
+	    client.WithProtocol(protocol.ProtocolA2A),
 	    client.WithTimeout(60*time.Second),
 	    client.WithRetry(5, 200*time.Millisecond, 10*time.Second),
 	    client.WithMaxIdleConns(50),
@@ -81,17 +81,18 @@ Configure the client with functional options:
 
 The client supports three protocol modes:
 
-  - ProtocolAuto (default): Automatically detects protocol from message
+  - ProtocolAuto (default): Sends A2A messages
   - ProtocolA2A: Forces A2A protocol for all messages
-  - ProtocolSAGE: Forces SAGE protocol for all messages
+  - ProtocolSAGE: Sends nothing. This client does not sign messages, so it returns
+    errors.ErrNotImplemented. The adapter in adapters/sage sends SAGE messages.
 
 Example:
 
 	// Auto-detect protocol (default)
 	client.SetProtocol(protocol.ProtocolAuto)
 
-	// Force SAGE protocol
-	client.SetProtocol(protocol.ProtocolSAGE)
+	// Force A2A protocol
+	client.SetProtocol(protocol.ProtocolA2A)
 
 # Streaming
 

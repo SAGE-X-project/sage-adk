@@ -49,6 +49,7 @@ type StreamChunk struct {
 // StreamMessage sends a message to the agent and streams the response.
 // It returns a channel that receives StreamChunk events as they arrive.
 // The channel is closed when the stream ends or an error occurs.
+// It returns errors.ErrNotImplemented for SAGE messages, like SendMessage.
 //
 // Example usage:
 //
@@ -68,6 +69,10 @@ type StreamChunk struct {
 func (c *Client) StreamMessage(ctx context.Context, msg *types.Message) (<-chan *StreamChunk, error) {
 	if msg == nil {
 		return nil, errors.ErrInvalidInput.WithMessage("message cannot be nil")
+	}
+
+	if err := refuseSAGE(c.protocol, msg); err != nil {
+		return nil, err
 	}
 
 	// Validate message

@@ -19,210 +19,160 @@ package sage
 
 import (
 	"context"
+	stderrors "errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sage-x-project/sage/core/httpwire"
+
+	"github.com/sage-x-project/sage-adk/pkg/errors"
 	"github.com/sage-x-project/sage-adk/pkg/types"
 )
 
-func TestNetworkClient_SendMessage(t *testing.T) {
-	// Create test server
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Verify request
-		if r.Method != http.MethodPost {
-			t.Errorf("Expected POST, got %s", r.Method)
+// TestServerTimeouts: a sender cannot keep a connection open by being slow, and
+// a handler that uses its whole time still gets its answer out.
+func TestServerTimeouts(t *testing.T) {
+	a := newWorld(t).agent(t, bob)
+	for set, want := range map[time.Duration]time.Duration{0: DefaultHandlerTimeout, 10 * time.Minute: 10 * time.Minute, maxHandlerTimeout: maxHandlerTimeout} {
+		ns, err := NewNetworkServer(a, ServerConfig{Origin: "https://a.example", HandlerTimeout: set}, (&inbox{}).handle)
+		if err != nil {
+			t.Fatal(err)
 		}
-
-		if r.Header.Get("Content-Type") != "application/json" {
-			t.Errorf("Expected Content-Type: application/json, got %s", r.Header.Get("Content-Type"))
+		s := ns.httpServer
+		if s.ReadHeaderTimeout != 5*time.Second || s.ReadTimeout != 30*time.Second || s.IdleTimeout != 2*time.Minute {
+			t.Errorf("header %v, request %v, idle %v", s.ReadHeaderTimeout, s.ReadTimeout, s.IdleTimeout)
 		}
-
-		// Check SAGE headers
-		if r.Header.Get("X-SAGE-Protocol-Mode") == "" {
-			t.Error("Expected X-SAGE-Protocol-Mode header")
+		if least := s.ReadTimeout + 30*time.Second + want; s.WriteTimeout <= least || s.WriteTimeout > least+time.Minute {
+			t.Errorf("handler %v: the answer has to be written after %v", want, s.WriteTimeout)
 		}
-
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
-
-	// Create client
-	client := NewNetworkClient(nil)
-
-	// Create test message
-	msg := types.NewMessage(
-		types.MessageRoleUser,
-		[]types.Part{types.NewTextPart("test")},
-	)
-	msg.Security = &types.SecurityMetadata{
-		Mode:      types.ProtocolModeSAGE,
-		AgentDID:  "did:sage:test:0x123",
-		Nonce:     "test-nonce",
-		Timestamp: time.Now(),
 	}
+}
 
-	// Send message
-	err := client.SendMessage(context.Background(), server.URL, msg)
+func TestServerConfigRefused(t *testing.T) {
+	a := newWorld(t).agent(t, bob)
+	for name, c := range map[string]ServerConfig{
+		"handler timeout":  {HandlerTimeout: -1},
+		"without an end":   {HandlerTimeout: math.MaxInt64},
+		"more than a day":  {HandlerTimeout: maxHandlerTimeout + 1},
+		"lookups":          {Limits: Limits{LookupsPerSecond: -1}},
+		"at the same time": {Limits: Limits{ConcurrentLookups: -1}},
+		"no handler left":  {Middleware: func(http.Handler) http.Handler { return nil }},
+	} {
+		c.Origin = "https://a.example"
+		if _, err := NewNetworkServer(a, c, (&inbox{}).handle); !stderrors.Is(err, errors.ErrConfigurationError) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// TestPanicDoesNotQuoteTheMessage: a panic can have anything as its value. The
+// log says where it was, the sender gets a signed answer without it, and the
+// server goes on.
+func TestPanicDoesNotQuoteTheMessage(t *testing.T) {
+	w := newWorld(t)
+	logged := w.logged()
+	from, to := w.pair(t)
+	panicValue := func(m *types.Message) any { return textOf(t, m) }
+	origin := serve(t, to, func(_ context.Context, m *types.Message) (*types.Message, error) { panic(panicValue(m)) }, nil)
+	toBob := peer(t, from, bob, origin)
+	err := toBob.SendMessage(context.Background(), text("password 1234"))
+	if err == nil || !strings.Contains(err.Error(), "did not accept") || strings.Contains(err.Error(), "1234") {
+		t.Errorf("error %v", err)
+	}
+	if s := logged.String(); strings.Contains(s, "1234") || !strings.Contains(s, "panicked at github.com/sage-x-project/sage-adk/adapters/sage.TestPanicDoesNotQuoteTheMessage") {
+		t.Errorf("log %s", s)
+	}
+	panicValue = func(*types.Message) any { return strings.Split("x", ",")[1] } // a panic of the runtime
+	if err := toBob.SendMessage(context.Background(), text("x")); err == nil || !strings.Contains(err.Error(), "did not accept") {
+		t.Errorf("error %v", err)
+	}
+	panicValue = func(*types.Message) any { return http.ErrAbortHandler }
+	if err := toBob.SendMessage(context.Background(), text("x")); err == nil || strings.Contains(err.Error(), "did not accept") {
+		t.Errorf("ErrAbortHandler: %v", err)
+	}
+}
+
+func TestPanicOutsideTheHandler(t *testing.T) {
+	w := newWorld(t)
+	logged := w.logged()
+	_, to := w.pair(t)
+	origin := serve(t, to, (&inbox{}).handle, func(http.Handler) http.Handler {
+		return http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("password 1234: goroutine 1") })
+	})
+	if resp, err := http.Get(origin + "/health"); err == nil {
+		_ = resp.Body.Close()
+		t.Error("an answer after a panic")
+	}
+	for range 100 { // the log comes after the connection has ended
+		if strings.Contains(logged.String(), "panic serving") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if s := logged.String(); strings.Contains(s, "1234") || !strings.Contains(s, "panic serving 127.0.0.1:") {
+		t.Errorf("log %s", s)
+	}
+}
+
+// TestPanicInHTTP2: net/http has other words for it there.
+func TestPanicInHTTP2(t *testing.T) {
+	w := newWorld(t)
+	logged := w.logged()
+	ns, err := NewNetworkServer(w.agent(t, bob), ServerConfig{Origin: "https://a.example", Middleware: func(http.Handler) http.Handler {
+		return http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { panic(r.Proto + " password 1234: goroutine 1") })
+	}}, (&inbox{}).handle)
 	if err != nil {
-		t.Errorf("SendMessage() error = %v", err)
+		t.Fatal(err)
+	}
+	s := httptest.NewUnstartedServer(ns.httpServer.Handler)
+	s.Config.ErrorLog, s.EnableHTTP2 = ns.httpServer.ErrorLog, true
+	s.StartTLS()
+	defer s.Close()
+	if resp, err := s.Client().Get(s.URL); err == nil {
+		_ = resp.Body.Close()
+		t.Error("an answer after a panic")
+	}
+	for range 100 {
+		if strings.Contains(logged.String(), "panic serving") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if s := logged.String(); strings.Contains(s, "1234") || strings.Contains(s, "HTTP/") || !strings.Contains(s, "http2: panic serving 127.0.0.1:") {
+		t.Errorf("log %s", s)
 	}
 }
 
-func TestNetworkClient_SendMessage_InvalidEndpoint(t *testing.T) {
-	client := NewNetworkClient(nil)
-
-	msg := types.NewMessage(
-		types.MessageRoleUser,
-		[]types.Part{types.NewTextPart("test")},
-	)
-
-	// Test with empty endpoint
-	err := client.SendMessage(context.Background(), "", msg)
-	if err == nil {
-		t.Error("SendMessage() should return error for empty endpoint")
-	}
-}
-
-func TestNetworkClient_SendMessage_NilMessage(t *testing.T) {
-	client := NewNetworkClient(nil)
-
-	err := client.SendMessage(context.Background(), "http://test.com", nil)
-	if err == nil {
-		t.Error("SendMessage() should return error for nil message")
-	}
-}
-
-func TestNetworkClient_SendMessage_NetworkError(t *testing.T) {
-	client := NewNetworkClient(nil)
-
-	msg := types.NewMessage(
-		types.MessageRoleUser,
-		[]types.Part{types.NewTextPart("test")},
-	)
-
-	// Test with invalid endpoint
-	err := client.SendMessage(context.Background(), "http://invalid-endpoint-12345.local", msg)
-	if err == nil {
-		t.Error("SendMessage() should return error for network failure")
-	}
-}
-
-func TestNetworkClient_SendMessage_HTTPError(t *testing.T) {
-	// Create test server that returns error
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-		w.Write([]byte("Internal Server Error"))
-	}))
-	defer server.Close()
-
-	client := NewNetworkClient(nil)
-
-	msg := types.NewMessage(
-		types.MessageRoleUser,
-		[]types.Part{types.NewTextPart("test")},
-	)
-
-	err := client.SendMessage(context.Background(), server.URL, msg)
-	if err == nil {
-		t.Error("SendMessage() should return error for HTTP error response")
-	}
-}
-
-func TestNetworkServer_HandleMessage(t *testing.T) {
-	// Create test handler
-	handler := func(ctx context.Context, msg *types.Message) (*types.Message, error) {
-		// Handler receives message
-		return nil, nil
-	}
-
-	// Create server
-	server := NewNetworkServer(":0", handler)
-
-	// Simulate HTTP request with invalid body
-	req := httptest.NewRequest(http.MethodPost, "/sage/message", nil)
-	w := httptest.NewRecorder()
-
-	// Manually call handler
-	server.handleMessage(w, req)
-
-	// For invalid body, should return error
-	if w.Code != http.StatusBadRequest {
-		t.Errorf("Expected status code %d, got %d", http.StatusBadRequest, w.Code)
-	}
-}
-
-func TestNetworkServer_Health(t *testing.T) {
-	server := NewNetworkServer(":0", nil)
-
-	req := httptest.NewRequest(http.MethodGet, "/health", nil)
-	w := httptest.NewRecorder()
-
-	server.handleHealth(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Errorf("Expected status code %d, got %d", http.StatusOK, w.Code)
-	}
-
-	if w.Header().Get("Content-Type") != "application/json" {
-		t.Errorf("Expected Content-Type: application/json, got %s", w.Header().Get("Content-Type"))
-	}
-}
-
-func TestNetworkClient_Close(t *testing.T) {
-	client := NewNetworkClient(nil)
-
-	err := client.Close()
+// TestBoundAddress: with port 0 the host learns the port after Start.
+func TestBoundAddress(t *testing.T) {
+	w := newWorld(t)
+	ns, err := NewNetworkServer(w.agent(t, bob), ServerConfig{Addr: "127.0.0.1:0", Origin: "http://127.0.0.1:1", Plaintext: httpwire.PlaintextLoopback}, (&inbox{}).handle)
 	if err != nil {
-		t.Errorf("Close() error = %v", err)
+		t.Fatal(err)
 	}
-}
-
-func TestDefaultNetworkConfig(t *testing.T) {
-	config := DefaultNetworkConfig()
-
-	if config == nil {
-		t.Fatal("DefaultNetworkConfig() returned nil")
+	started := make(chan error, 1)
+	go func() { started <- ns.Start() }()
+	for range 500 {
+		if ns.Addr() != "127.0.0.1:0" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-
-	if config.Timeout == 0 {
-		t.Error("Default timeout should not be zero")
+	resp, err := http.Get("http://" + ns.Addr() + "/health")
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	if config.MaxRetries == 0 {
-		t.Error("Default max retries should not be zero")
+	if err := resp.Body.Close(); err != nil || resp.StatusCode != http.StatusOK {
+		t.Errorf("health %d, %v", resp.StatusCode, err)
 	}
-}
-
-func TestNewNetworkClient_WithNilConfig(t *testing.T) {
-	client := NewNetworkClient(nil)
-
-	if client == nil {
-		t.Fatal("NewNetworkClient() returned nil")
+	if err := ns.Stop(context.Background()); err != nil {
+		t.Error(err)
 	}
-
-	if client.httpClient == nil {
-		t.Error("HTTP client should not be nil")
-	}
-}
-
-func TestNewNetworkClient_WithCustomConfig(t *testing.T) {
-	config := &NetworkConfig{
-		Timeout:         10 * time.Second,
-		MaxRetries:      5,
-		RetryDelay:      2 * time.Second,
-		MaxIdleConns:    50,
-		IdleConnTimeout: 60 * time.Second,
-	}
-
-	client := NewNetworkClient(config)
-
-	if client == nil {
-		t.Fatal("NewNetworkClient() returned nil")
-	}
-
-	if client.timeout != config.Timeout {
-		t.Errorf("Timeout = %v, want %v", client.timeout, config.Timeout)
+	if err := <-started; !stderrors.Is(err, http.ErrServerClosed) {
+		t.Errorf("Start: %v", err)
 	}
 }

@@ -176,7 +176,6 @@ router := message.NewRouter().
 - Detect security mode from message metadata
 - Verify RFC 9421 signatures (SAGE mode)
 - Resolve DIDs from blockchain
-- Manage session keys
 - Enforce security policies
 
 **Code Structure**:
@@ -185,7 +184,6 @@ security/
 ├── protocol_switch.go  # A2A ↔ SAGE switching
 ├── signature.go        # RFC 9421 signing/verification
 ├── did_resolver.go     # Blockchain DID resolution
-├── session.go          # Session key management
 └── policy.go           # Security policies
 ```
 
@@ -330,12 +328,14 @@ Incoming HTTP Request
   },
   "security": {
     "mode": "sage",
-    "signature": "keyid=\"key-abc\", algorithm=\"ed25519\", ...",
-    "key_id": "key-abc123",
-    "did": "did:sage:ethereum:0x1234567890abcdef"
+    "agentDid": "did:sage:ethereum:my-agent"
   }
 }
 ```
+
+The signatures are not in the message but in the envelope and the HTTP request
+around it. What the message says about its sender counts only after they were
+verified.
 
 ### Detection Logic
 
@@ -557,7 +557,7 @@ GET /health
 2. **Signature Validation**: Reject messages with invalid signatures
 3. **Replay Protection**: Maintain nonce cache with TTL
 4. **Key Rotation**: Support public key updates on blockchain
-5. **Session Expiry**: Enforce max age and idle timeout
+5. **TLS Required**: Signatures hide nothing, so confidentiality comes from TLS
 
 ### A2A Mode Security
 

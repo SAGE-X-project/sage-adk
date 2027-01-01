@@ -1,6 +1,6 @@
 module github.com/sage-x-project/sage-adk/examples/postgres-storage
 
-go 1.24.4
+go 1.26.0
 
 replace github.com/sage-x-project/sage-adk => ../../
 

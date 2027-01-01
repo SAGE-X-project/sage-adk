@@ -54,6 +54,11 @@
 //   - ProtocolA2A: Always uses A2A protocol adapter
 //   - ProtocolSAGE: Always uses SAGE protocol adapter
 //
+// In every mode, a message that says which agent signed it reaches the handler
+// only after the SAGE adapter has verified it. The adapter in adapters/sage does
+// that for the messages of its NetworkServer, so Router.Route can be the handler of
+// such a server.
+//
 // # Middleware Integration
 //
 // The router integrates with the middleware package:

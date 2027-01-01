@@ -23,6 +23,8 @@
   "docs/protected-a2a-http.md",
   "go.mod",
   "go.sum",
+  "internal/jcs/jcs.go",
+  "internal/jcs/jcs_test.go",
   "verification/library-consumer/did-dependencies.json",
   "verification/library-consumer/go.mod",
   "verification/library-consumer/go.sum",

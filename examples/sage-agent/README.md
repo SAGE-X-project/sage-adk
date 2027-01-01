@@ -2,13 +2,17 @@
 
 A secure AI chatbot agent using SAGE ADK with blockchain-based identity verification and the SAGE protocol.
 
+> **This example does not run yet.** The builder has no server for the SAGE protocol,
+> so `Build` returns "not implemented". For agents that exchange SAGE messages see
+> [sage-enabled-agent](../sage-enabled-agent/).
+
 ## Features
 
 - **SAGE Protocol**: Blockchain-secured agent communication
 - **DID (Decentralized Identity)**: Verified agent identity on-chain
-- **Secure Handshake**: Encrypted and signed messages
+- **Signed Messages**: Every message and reply is signed
 - **OpenAI Integration**: AI-powered conversational agent
-- **Configurable Networks**: Supports Ethereum, Sepolia, Kaia, and more
+- **Configurable Networks**: Supports Ethereum, Sepolia and local chains
 - **Graceful Shutdown**: Clean lifecycle management
 
 ## Prerequisites
@@ -17,35 +21,18 @@ A secure AI chatbot agent using SAGE ADK with blockchain-based identity verifica
 - OpenAI API key
 - Blockchain RPC endpoint (e.g., Alchemy, Infura)
 - SAGE contract deployed on target network
-- Ed25519 private key for agent identity
+- The signing key of the agent in an encrypted key store
 
 ## Setup
 
 ### 1. Generate Agent Keys
 
-First, generate an Ed25519 key pair for your agent:
-
-```bash
-# Create keys directory
-mkdir -p keys
-
-# Generate key using sage-cli or openssl
-# Option 1: Using OpenSSL
-openssl genpkey -algorithm ED25519 -out keys/agent.pem
-
-# Option 2: Using sage KeyManager (Go)
-# See examples/key-generation/main.go
-```
+Make the signing key of your agent with [key-generation](../key-generation/).
 
 ### 2. Register Agent DID
 
-Register your agent's DID on the blockchain:
-
-```bash
-# Deploy or interact with SAGE contract
-# This will map your DID to your public key on-chain
-# Example: did:sage:sepolia:0x123456789abcdef
-```
+Register the DID of your agent, such as `did:sage:ethereum:my-agent`, with its public
+key in the agent registry of your network.
 
 ### 3. Configure Environment
 
@@ -56,11 +43,11 @@ Set the required environment variables:
 export OPENAI_API_KEY="sk-your-openai-api-key"
 
 # SAGE Configuration (all optional with defaults)
-export SAGE_NETWORK="sepolia"                                    # Network: ethereum, sepolia, kaia, etc.
-export SAGE_DID="did:sage:sepolia:0x123456789abcdef"            # Your agent's DID
+export SAGE_NETWORK="sepolia"                                    # Network: ethereum, sepolia, local
+export SAGE_DID="did:sage:ethereum:my-agent"                    # Your agent's DID
 export SAGE_RPC_ENDPOINT="https://eth-sepolia.g.alchemy.com/v2/YOUR-API-KEY"
 export SAGE_CONTRACT_ADDRESS="0x0000000000000000000000000000000000000000"
-export SAGE_PRIVATE_KEY_PATH="./keys/agent.pem"                 # Path to your Ed25519 key
+export SAGE_PRIVATE_KEY_PATH="./keys"                           # Directory of the key store
 ```
 
 ### 4. Run the Agent
@@ -84,8 +71,6 @@ The SAGE protocol supports multiple blockchain networks:
 | `ethereum` / `mainnet` | 1 | Production | Ethereum Mainnet |
 | `sepolia` | 11155111 | Testnet | Ethereum Sepolia Testnet |
 | `goerli` | 5 | Testnet | Ethereum Goerli Testnet (deprecated) |
-| `kaia` / `cypress` | 8217 | Production | Kaia Mainnet |
-| `kairos` / `kaia-testnet` | 1001 | Testnet | Kaia Testnet |
 | `local` / `localhost` | 31337 | Development | Local Hardhat/Anvil |
 
 ### Configuration Options
@@ -95,11 +80,12 @@ The SAGE protocol supports multiple blockchain networks:
     Enabled:         true,                  // Enable SAGE protocol
     Network:         "sepolia",             // Blockchain network
     DID:             "did:sage:...",        // Agent's DID
-    RPCEndpoint:     "https://...",         // Blockchain RPC endpoint
+    RPCEndpoint:     "https://...",         // Two or more nodes that must agree
+    RPCEndpoints:    []string{"https://..."},
     ContractAddress: "0x...",               // SAGE contract address
-    PrivateKeyPath:  "./keys/agent.pem",   // Ed25519 private key path
+    PrivateKeyPath:  "./keys",             // Directory of the encrypted key store
     CacheEnabled:    true,                  // Enable DID resolution cache
-    CacheTTL:        1 * time.Hour,         // Cache TTL
+    CacheTTL:        1 * time.Minute,       // At most one minute
 }
 ```
 
@@ -111,18 +97,16 @@ The SAGE protocol supports multiple blockchain networks:
 │  (with DID)     │
 └────────┬────────┘
          │ SAGE Protocol
-         │ (Signed & Encrypted)
+         │ (Signed, over TLS)
          ↓
 ┌─────────────────────────┐
 │    SAGE Agent           │
 │    (Port 8080)          │
 ├─────────────────────────┤
-│  1. Verify Signature    │
-│  2. Resolve DID         │
-│  3. Decrypt Message     │
-│  4. Process with LLM    │
-│  5. Sign Response       │
-│  6. Encrypt Response    │
+│  1. Resolve DID         │
+│  2. Verify Signature    │
+│  3. Process with LLM    │
+│  4. Sign Response       │
 └─────────────────────────┘
          │
          ↓
@@ -151,54 +135,23 @@ The SAGE protocol supports multiple blockchain networks:
 
 4. **Security Features**:
    - Ed25519 signature verification
-   - X25519 key exchange for encryption
-   - Message authenticity and confidentiality
+   - Replay protection
+   - Confidentiality by TLS
 
 ## Usage
 
 ### Sending Messages to SAGE Agent
 
-To communicate with a SAGE agent, you need:
-1. Your own DID registered on-chain
-2. Your Ed25519 private key
-3. The agent's DID
+To communicate with a SAGE agent, you need your own DID in the registry, its signing
+key, and the DID of the other agent:
 
 ```go
-package main
-
-import (
-    "context"
-    "log"
-
-    "github.com/sage-x-project/sage-adk/adapters/sage"
-)
-
-func main() {
-    // Load your keys
-    km := sage.NewKeyManager()
-    keyPair, _ := km.LoadFromFile("./keys/client.pem")
-    privateKey, _ := km.ExtractEd25519PrivateKey(keyPair)
-
-    // Create SAGE config
-    cfg := &sage.Config{
-        LocalDID: "did:sage:sepolia:0xYourDID",
-        // ... other config ...
-    }
-
-    // Create transport manager
-    tm, _ := sage.NewTransportManagerFromConfig(cfg, km)
-
-    // Create secure session with agent
-    session, _ := tm.CreateSession(
-        context.Background(),
-        "did:sage:sepolia:0xAgentDID", // Target agent DID
-    )
-
-    // Send encrypted message
-    response, _ := session.Send([]byte("Hello, SAGE agent!"))
-    log.Printf("Response: %s", response)
-}
+adapter, err := sage.NewAdapter(cfg, passphrase)
+peer, err := adapter.Peer("did:sage:ethereum:other-agent", sage.PeerOptions{})
+reply, err := peer.Request(ctx, message)
 ```
+
+See [sage-enabled-agent](../sage-enabled-agent/) for a complete program.
 
 ## Security Considerations
 
@@ -230,15 +183,14 @@ The agent handles various error scenarios:
 | Missing/invalid private key | Fatal error at startup |
 | DID resolution failure | Log error, reject message |
 | Signature verification failure | Reject message |
-| Decryption failure | Reject message |
 | LLM failure | Log error, return error to client |
 
 ## Troubleshooting
 
 ### "Failed to load private key"
-- Verify `SAGE_PRIVATE_KEY_PATH` points to valid Ed25519 PEM file
-- Check file permissions (should be readable)
-- Ensure key format is correct (PEM or JWK)
+- `SAGE_PRIVATE_KEY_PATH` is the directory of the encrypted key store, not a key file
+- Only your user may have access to the directory and its files
+- Import a PEM or JWK key with `sage-crypto import`
 
 ### "DID resolution failed"
 - Verify DID is registered on-chain
@@ -260,12 +212,11 @@ You can also load SAGE configuration from a YAML file:
 sage:
   enabled: true
   network: sepolia
-  did: did:sage:sepolia:0x123456789abcdef
-  rpc_endpoint: https://eth-sepolia.g.alchemy.com/v2/YOUR-API-KEY
+  did: did:sage:ethereum:my-agent
+  rpc_endpoint: https://node-a.example
+  rpc_endpoints: [https://node-b.example]
   contract_address: "0x0000000000000000000000000000000000000000"
-  private_key_path: ./keys/agent.pem
-  cache_enabled: true
-  cache_ttl: 1h
+  private_key_path: ./keys
 
 llm:
   provider: openai

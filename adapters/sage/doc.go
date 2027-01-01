@@ -15,107 +15,72 @@
 
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-// Package sage provides the SAGE (Secure Agent Guarantee Engine) protocol adapter.
+// Package sage is the adapter for the SAGE protocol, 0.9.0-draft.1.1.
 //
-// This package wraps the sage library to provide SAGE protocol support with
-// full security features including DID-based authentication, cryptographic
-// signing, and RFC-9421 compliant message verification.
+// An Adapter is one agent. It sends a types.Message as the payload of a signed
+// envelope, over HTTP with an RFC 9421 signature around it, and returns the
+// signed reply. A NetworkServer receives such messages at POST /messages. Both
+// are made with the packages core/httpwire and core/wire of the sage library;
+// this package adds no check and no format of its own to them, except that the
+// message in the payload must say the same as its envelope.
 //
-// # Phase 1 Implementation
+// There is no mode without signatures, and no older format is accepted.
 //
-// The current implementation (Phase 1) focuses on basic adapter structure and
-// verification capabilities. Full message sending and receiving will be added
-// in future phases when the transport layer is implemented.
+// # Keys and identities
 //
-// Implemented:
-//   - Basic adapter initialization
-//   - Configuration loading
-//   - Message verification (basic validation)
-//   - Protocol interface compliance
+// The signing key of an agent is in the encrypted key store of sage
+// (KeyManager). A key in a PEM, JWK or hex file is imported into it with
+// "sage-crypto import". The owner lists the public key for the DID of the agent
+// in the registry. Peers take the key from there, never from a message.
 //
-// Not Implemented (Future):
-//   - Message sending (requires transport layer)
-//   - Message receiving (requires transport layer)
-//   - Streaming support
-//   - Full signature verification
-//   - DID registration and management
-//
-// # Configuration
-//
-// The SAGE adapter requires configuration:
-//
-//	sage:
-//	  enabled: true
-//	  network: "ethereum"           # or "kaia", "sepolia"
-//	  did: "did:sage:eth:0x..."     # Agent's DID (required)
-//	  key_path: "/path/to/keys"     # Path to key storage
-//	  registry_contract: "0x..."    # DID registry contract address
+// The registry is one contract on one network. A DID names the chain, as in
+// "did:sage:ethereum:my-agent", and not the network, so the configuration does.
+// The records are read from two or more independent nodes that must agree. One
+// node is enough only if its operator is the operator of the agent
+// (SingleTrustedNode), because that node decides which agents exist.
 //
 // # Usage
 //
 //	cfg := &config.SAGEConfig{
-//	    Enabled: true,
-//	    Network: "ethereum",
-//	    DID:     "did:sage:eth:0x1234567890abcdef",
+//	    Network:         "sepolia",
+//	    DID:             "did:sage:ethereum:my-agent",
+//	    RPCEndpoint:     "https://node-a.example",
+//	    RPCEndpoints:    []string{"https://node-b.example"},
+//	    ContractAddress: "0x...",
+//	    PrivateKeyPath:  "./keys", // directory of the key store
+//	    CacheEnabled:    true,     // as in config.DefaultConfig
 //	}
+//	adapter, err := sage.NewAdapter(cfg, passphrase)
 //
-//	adapter, err := sage.NewAdapter(cfg)
-//	if err != nil {
-//	    log.Fatal(err)
-//	}
+//	// Send. Without an Endpoint in the options the message goes to the one
+//	// that the registry has for the remote agent.
+//	peer, err := adapter.Peer("did:sage:ethereum:other-agent", sage.PeerOptions{})
+//	reply, err := peer.Request(ctx, msg)
 //
-//	// Verify a message
-//	msg := &types.Message{
-//	    Security: &types.SecurityMetadata{
-//	        Mode:     types.ProtocolModeSAGE,
-//	        AgentDID: "did:sage:eth:0x...",
-//	    },
-//	}
+//	// Receive.
+//	server, err := sage.NewNetworkServer(adapter, sage.ServerConfig{
+//	    Addr: ":8443", Origin: "https://my-agent.example",
+//	}, handler)
+//	err = server.StartTLS("cert.pem", "key.pem")
 //
-//	err = adapter.Verify(context.Background(), msg)
+// # Limits
 //
-// # Security Features
-//
-// SAGE provides enhanced security compared to A2A:
-//
-//   - DID-based Authentication: Agents identified by blockchain DIDs
-//   - Cryptographic Signatures: All messages signed with private keys
-//   - On-chain Verification: DID resolution from blockchain
-//   - RFC-9421 Compliance: HTTP message signature standard
-//   - Key Rotation: Support for key lifecycle management
-//
-// # Design Principles
-//
-// Based on AI agent development research:
-//
-//   - Security First: All SAGE security guarantees maintained
-//   - Progressive Disclosure: Complex security made simple
-//   - Zero Trust: Verify all messages by default
-//   - Adapter Pattern: Wrap sage library without reimplementation
-//
-// # Limitations (Phase 1)
-//
-//   - SendMessage() returns ErrNotImplemented (no transport layer)
-//   - ReceiveMessage() returns ErrNotImplemented (no transport layer)
-//   - Verify() performs basic validation only (full verification in Phase 2)
-//   - Streaming not supported
-//   - DID management not included (assumes pre-registered DID)
-//
-// # Future Enhancements
-//
-// Phase 2:
-//   - Full signature verification using SAGE core
-//   - Message serialization and signing
-//   - DID resolution from blockchain
-//
-// Phase 3:
-//   - gRPC or HTTP transport layer
-//   - Message sending and receiving
-//   - Streaming support
-//
-// Phase 4:
-//   - DID registration and lifecycle management
-//   - Key rotation
-//   - Multi-chain support
-//   - SAGE handshake protocol
+//   - The nonces of received messages are in memory. For the first minute after
+//     a start, an agent refuses messages, because it cannot know whether it had
+//     received them before. Several processes of one agent, or several adapters
+//     in one process, need NewAdapterFor with a replay store that they share.
+//   - Signatures hide nothing. TLS is required, except to a loopback address.
+//   - An HTTP body is at most 1 MiB and has the message in base64, so a message or
+//     a reply is a little less than 768 KiB of JSON. A MessageID, ContextID or
+//     TaskID is at most 128 printable ASCII characters.
+//   - 1000 messages of one agent within six minutes, unless
+//     config.SAGEConfig.MaxMessagesPerPeer says more.
+//   - Messages of agents that were not seen before wait in line for the registry
+//     (Limits). See there what a flood of them can still do.
+//   - A key that its owner revoked is used until the block with the revocation is
+//     final, and then for up to CacheTTL. A node that is behind can add to that:
+//     blocks up to 30 minutes old are used.
+//   - The log says why a message was refused; the peer does not learn it.
+//   - Streaming is not implemented, and ReceiveMessage is not either: a
+//     NetworkServer hands its messages to a handler.
 package sage

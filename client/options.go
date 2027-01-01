@@ -27,7 +27,8 @@ import (
 // Option is a functional option for configuring the Client.
 type Option func(*Client)
 
-// WithProtocol sets the protocol mode (A2A, SAGE, or Auto).
+// WithProtocol sets the protocol mode (A2A, SAGE, or Auto). In the SAGE mode the
+// clients of this package send nothing, because they do not sign.
 func WithProtocol(mode protocol.ProtocolMode) Option {
 	return func(c *Client) {
 		c.protocol = mode

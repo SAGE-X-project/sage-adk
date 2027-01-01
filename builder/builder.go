@@ -28,7 +28,6 @@ import (
 	"github.com/sage-x-project/sage-adk/core/protocol"
 	"github.com/sage-x-project/sage-adk/pkg/errors"
 	"github.com/sage-x-project/sage-adk/storage"
-	sagecrypto "github.com/sage-x-project/sage/pkg/agent/crypto"
 )
 
 // Builder provides a fluent API for constructing AI agents.
@@ -60,7 +59,6 @@ type Builder struct {
 
 	// Cryptographic components (for SAGE protocol)
 	keyManager *sageadapter.KeyManager
-	keyPair    sagecrypto.KeyPair
 
 	// Lifecycle hooks
 	beforeStart func(context.Context) error
@@ -151,10 +149,13 @@ func (b *Builder) WithA2AConfig(cfg *config.A2AConfig) *Builder {
 // Example:
 //
 //	builder.WithSAGEConfig(&config.SAGEConfig{
-//	    DID:             "did:sage:ethereum:0x...",
+//	    DID:             "did:sage:ethereum:my-agent",
 //	    Network:         "ethereum",
-//	    RPCEndpoint:     "https://eth-mainnet.g.alchemy.com/v2/...",
+//	    RPCEndpoint:     "https://node-a.example",
+//	    RPCEndpoints:    []string{"https://node-b.example"},
 //	    ContractAddress: "0x...",
+//	    PrivateKeyPath:  "./keys", // directory of the key store
+//	    CacheEnabled:    true,     // the SAGE adapter refuses false
 //	})
 func (b *Builder) WithSAGEConfig(cfg *config.SAGEConfig) *Builder {
 	b.sageConfig = cfg
@@ -171,15 +172,20 @@ func (b *Builder) WithSAGEConfig(cfg *config.SAGEConfig) *Builder {
 // - Configures the SAGE settings
 // - Loads the configuration into the agent
 //
+// Build does not make a SAGE agent yet and returns errors.ErrNotImplemented. Use
+// sage.NewAdapter and sage.NewNetworkServer of adapters/sage for one.
+//
 // Example:
 //
 //	agent, err := FromSAGEConfig(&config.SAGEConfig{
 //	    Enabled:         true,
-//	    DID:             "did:sage:sepolia:0x123...",
+//	    DID:             "did:sage:ethereum:my-agent",
 //	    Network:         "sepolia",
-//	    RPCEndpoint:     "https://eth-sepolia.g.alchemy.com/v2/...",
-//	    ContractAddress: "0xABC...",
-//	    PrivateKeyPath:  "./keys/agent.pem",
+//	    RPCEndpoint:     "https://node-a.example",
+//	    RPCEndpoints:    []string{"https://node-b.example"},
+//	    ContractAddress: "0x...",
+//	    PrivateKeyPath:  "./keys", // directory of the key store
+//	    CacheEnabled:    true,
 //	}).WithLLM(llm.OpenAI()).Build()
 func FromSAGEConfig(cfg *config.SAGEConfig) *Builder {
 	builder := &Builder{
@@ -269,62 +275,12 @@ func (b *Builder) WithConfig(cfg *config.Config) *Builder {
 	return b
 }
 
-// WithKeyManager sets the key manager for the agent.
+// WithKeyManager has no effect: no agent that Build makes signs messages.
 //
-// The key manager handles key generation, storage, and cryptographic operations.
-// Required when using SAGE protocol.
-//
-// Example:
-//
-//	km := sage.NewKeyManager()
-//	builder.WithKeyManager(km)
+// Deprecated: sage.NewAdapter of adapters/sage opens the key store in
+// config.SAGEConfig.PrivateKeyPath itself.
 func (b *Builder) WithKeyManager(km *sageadapter.KeyManager) *Builder {
 	b.keyManager = km
-	return b
-}
-
-// WithKeyPair sets the key pair for the agent.
-//
-// The key pair is used for signing and encryption in SAGE protocol.
-// Required when using SAGE protocol.
-//
-// Example:
-//
-//	km := sage.NewKeyManager()
-//	kp, _ := km.Generate()
-//	builder.WithKeyPair(kp)
-func (b *Builder) WithKeyPair(kp sagecrypto.KeyPair) *Builder {
-	b.keyPair = kp
-	return b
-}
-
-// WithKeyPath loads a key pair from file and sets it for the agent.
-//
-// This is a convenience method that combines key loading and setting.
-// Requires that a key manager has been set first.
-//
-// Example:
-//
-//	km := sage.NewKeyManager()
-//	builder.WithKeyManager(km).WithKeyPath("./keys/agent.pem")
-func (b *Builder) WithKeyPath(path string) *Builder {
-	if b.keyManager == nil {
-		b.errors = append(b.errors,
-			errors.ErrInvalidInput.WithMessage("key manager required before loading key"))
-		return b
-	}
-
-	kp, err := b.keyManager.LoadFromFile(path)
-	if err != nil {
-		b.errors = append(b.errors,
-			errors.ErrInvalidInput.
-				WithMessage("failed to load key from file").
-				WithDetail("path", path).
-				WithDetail("error", err.Error()))
-		return b
-	}
-
-	b.keyPair = kp
 	return b
 }
 

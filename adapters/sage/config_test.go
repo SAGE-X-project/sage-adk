@@ -41,6 +41,7 @@ func TestFromADKConfig(t *testing.T) {
 				RPCEndpoint:     "https://eth.example.com",
 				ContractAddress: "0xABC",
 				PrivateKeyPath:  "/path/to/key",
+				CacheEnabled:    true,
 				CacheTTL:        1 * time.Hour,
 			},
 			wantErr: false,
@@ -67,10 +68,12 @@ func TestFromADKConfig(t *testing.T) {
 			adkCfg: &adkconfig.SAGEConfig{
 				Enabled:         true,
 				Network:         "sepolia",
-				DID:             "did:sage:sepolia:0x456",
+				DID:             "did:sage:ethereum:0x456",
 				RPCEndpoint:     "https://sepolia.example.com",
+				RPCEndpoints:    []string{"https://sepolia.example.org"},
 				ContractAddress: "0xDEF",
-				PrivateKeyPath:  "keys/sepolia.key",
+				PrivateKeyPath:  "keys",
+				CacheEnabled:    true,
 				CacheTTL:        30 * time.Minute,
 			},
 			wantErr: false,
@@ -80,6 +83,9 @@ func TestFromADKConfig(t *testing.T) {
 				}
 				if cfg.Environment != "testnet" {
 					t.Errorf("Environment = %s, want testnet", cfg.Environment)
+				}
+				if got := cfg.Blockchain.AdditionalRPCs; len(got) != 1 || got[0] != "https://sepolia.example.org" || cfg.Blockchain.SingleTrustedNode {
+					t.Errorf("nodes = %+v", cfg.Blockchain)
 				}
 				if cfg.DID.CacheTTL != 30*time.Minute {
 					t.Errorf("CacheTTL = %v, want 30m", cfg.DID.CacheTTL)
@@ -91,10 +97,11 @@ func TestFromADKConfig(t *testing.T) {
 			adkCfg: &adkconfig.SAGEConfig{
 				Enabled:         true,
 				Network:         "kaia",
-				DID:             "did:sage:kaia:0x789",
+				DID:             "did:sage:ethereum:0x789",
 				RPCEndpoint:     "https://kaia.example.com",
 				ContractAddress: "0xGHI",
 				PrivateKeyPath:  "keys/kaia.key",
+				CacheEnabled:    true,
 			},
 			wantErr: false,
 			check: func(t *testing.T, cfg *Config) {
@@ -114,10 +121,13 @@ func TestFromADKConfig(t *testing.T) {
 			adkCfg: &adkconfig.SAGEConfig{
 				Enabled:         true,
 				Network:         "local",
-				DID:             "did:sage:local:0xABC",
+				DID:             "did:sage:ethereum:0xABC",
 				RPCEndpoint:     "http://localhost:8545",
 				ContractAddress: "0xJKL",
-				PrivateKeyPath:  "./keys/local.key",
+				PrivateKeyPath:  "./keys",
+				CacheEnabled:    true,
+
+				SingleTrustedNode: true,
 			},
 			wantErr: false,
 			check: func(t *testing.T, cfg *Config) {
@@ -127,10 +137,11 @@ func TestFromADKConfig(t *testing.T) {
 				if cfg.Environment != "development" {
 					t.Errorf("Environment = %s, want development", cfg.Environment)
 				}
-				// filepath.Dir("./keys/local.key") returns "keys" on some systems, "./keys" on others
-				// Just check that it contains "keys"
-				if cfg.KeyStore.Directory == "" {
-					t.Errorf("KeyStore.Directory is empty")
+				if cfg.KeyStore.Directory != "./keys" {
+					t.Errorf("KeyStore.Directory = %s, want ./keys", cfg.KeyStore.Directory)
+				}
+				if !cfg.Blockchain.SingleTrustedNode || len(cfg.Blockchain.AdditionalRPCs) != 0 {
+					t.Errorf("nodes = %+v", cfg.Blockchain)
 				}
 			},
 		},
@@ -140,11 +151,23 @@ func TestFromADKConfig(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name: "unknown network",
+			adkCfg: &adkconfig.SAGEConfig{
+				Network:        "sepolla",
+				DID:            "did:sage:ethereum:0x123",
+				RPCEndpoint:    "https://eth.example.com",
+				PrivateKeyPath: "/path/to/keys",
+				CacheEnabled:   true,
+			},
+			wantErr: true,
+		},
+		{
 			name: "missing DID",
 			adkCfg: &adkconfig.SAGEConfig{
-				Network:         "ethereum",
-				RPCEndpoint:     "https://eth.example.com",
-				PrivateKeyPath:  "/path/to/key",
+				Network:        "ethereum",
+				RPCEndpoint:    "https://eth.example.com",
+				PrivateKeyPath: "/path/to/key",
+				CacheEnabled:   true,
 			},
 			wantErr: true,
 		},
@@ -163,6 +186,7 @@ func TestFromADKConfig(t *testing.T) {
 				DID:            "did:sage:ethereum:0x123",
 				RPCEndpoint:    "https://eth.example.com",
 				PrivateKeyPath: "/path/to/key",
+				CacheEnabled:   true,
 			},
 			wantErr: true,
 		},
@@ -172,6 +196,7 @@ func TestFromADKConfig(t *testing.T) {
 				DID:            "did:sage:ethereum:0x123",
 				Network:        "ethereum",
 				PrivateKeyPath: "/path/to/key",
+				CacheEnabled:   true,
 			},
 			wantErr: true,
 		},
@@ -197,10 +222,11 @@ func TestConfig_Validate(t *testing.T) {
 	validADKCfg := &adkconfig.SAGEConfig{
 		Enabled:         true,
 		Network:         "sepolia",
-		DID:             "did:sage:sepolia:0x123",
+		DID:             "did:sage:ethereum:0x123",
 		RPCEndpoint:     "https://sepolia.example.com",
 		ContractAddress: "0xABC",
 		PrivateKeyPath:  "/path/to/key",
+		CacheEnabled:    true,
 	}
 
 	tests := []struct {
@@ -337,16 +363,21 @@ func TestGetChainIDFromNetwork(t *testing.T) {
 		{"kaia-testnet", 1001},
 		{"local", 31337},
 		{"localhost", 31337},
-		{"unknown", 31337}, // default
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.network, func(t *testing.T) {
 			got := getChainIDFromNetwork(tt.network)
-			if got.Int64() != tt.want {
-				t.Errorf("getChainIDFromNetwork(%s) = %d, want %d", tt.network, got.Int64(), tt.want)
+			if got == nil || got.Int64() != tt.want {
+				t.Errorf("getChainIDFromNetwork(%s) = %v, want %d", tt.network, got, tt.want)
 			}
 		})
+	}
+	// An unknown network must not become the local one.
+	for _, network := range []string{"", "unknown", "Sepolia", "ethereum "} {
+		if got := getChainIDFromNetwork(network); got != nil {
+			t.Errorf("getChainIDFromNetwork(%q) = %v, want nil", network, got)
+		}
 	}
 }
 

@@ -19,8 +19,8 @@ import (
 	"github.com/sage-x-project/did-go/producer"
 	"github.com/sage-x-project/did-go/resolution"
 	"github.com/sage-x-project/sage-adk/core/a2abinding"
-	"github.com/sage-x-project/sage/pkg/agent/crypto/jcs"
 	"github.com/sage-x-project/sage/pkg/agent/didsource010"
+	"github.com/sage-x-project/sage/pkg/agent/guard010"
 	"github.com/sage-x-project/sage/pkg/agent/registry010"
 )
 
@@ -176,7 +176,11 @@ func TestAdoptedDIDCardBinding(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			source, reader, private := adoptionSource(t, state)
 			card := map[string]any{"name": "billing", "description": "", "version": "1", "supportedInterfaces": []any{map[string]any{"url": adoptionURL, "protocolBinding": a2abinding.BindingURI, "protocolVersion": "1.0"}}, "capabilities": map[string]any{"streaming": false, "extensions": []any{map[string]any{"uri": a2abinding.ExtensionURI, "required": true, "params": map[string]any{"sageVersion": "0.10.0", "did": adoptionID, "recordVersion": "3", "issued": 100, "expires": 105}}}}, "defaultInputModes": []any{"application/json"}, "defaultOutputModes": []any{"application/json"}, "skills": []any{map[string]any{"id": "billing", "name": "billing", "description": "", "tags": []any{"billing"}}}}
-			payload, err := jcs.Marshal(card)
+			unsigned, err := json.Marshal(card)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload, err := guard010.Canonicalize(unsigned)
 			if err != nil {
 				t.Fatal(err)
 			}

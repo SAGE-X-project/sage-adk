@@ -62,19 +62,8 @@
 //	    OnMessage(handleMessage).
 //	    MustBuild()
 //
-// Use SAGE protocol for blockchain-secured communication:
-//
-//	agent := builder.NewAgent("secure-agent").
-//	    WithProtocol(protocol.ProtocolSAGE).
-//	    WithSAGEConfig(&config.SAGEConfig{
-//	        DID:             "did:sage:ethereum:0x...",
-//	        Network:         "ethereum",
-//	        RPCEndpoint:     "https://eth-mainnet.g.alchemy.com/v2/...",
-//	        ContractAddress: "0x...",
-//	    }).
-//	    WithLLM(llm.OpenAI()).
-//	    OnMessage(handleMessage).
-//	    MustBuild()
+// For signed messages use sage.NewAdapter and sage.NewNetworkServer of
+// adapters/sage. Build makes A2A agents only, see Protocol Modes.
 //
 // # Lifecycle Hooks
 //
@@ -122,23 +111,10 @@
 //
 // # Protocol Modes
 //
-// Three protocol modes are available:
-//
 //  1. ProtocolA2A (default): Standard A2A agent-to-agent communication
-//  2. ProtocolSAGE: Blockchain-secured SAGE protocol
-//  3. ProtocolAuto: Auto-detect from message metadata
-//
-// Example with auto-detection:
-//
-//	agent := builder.NewAgent("hybrid").
-//	    WithProtocol(protocol.ProtocolAuto).  // Auto-detect
-//	    WithSAGEConfig(sageConfig).           // Optional SAGE config
-//	    OnMessage(handleMessage).
-//	    MustBuild()
-//
-//	// Agent now handles both:
-//	// - A2A messages (no security metadata)
-//	// - SAGE messages (with security metadata)
+//  2. ProtocolSAGE and ProtocolAuto: Build returns errors.ErrNotImplemented.
+//     The package adapters/sage has the adapter and the server for SAGE, and a
+//     message.Router of core/message takes the messages of both protocols.
 //
 // # Storage Backends
 //

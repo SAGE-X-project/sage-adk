@@ -370,8 +370,9 @@ SAGE public import paths, ADK-owned configuration types and key-manager changes.
 The existing A2A adapter retains published tRPC v0.2.2; adopting the newer SAGE
 A2A fork is separate work. Generated bindings for `proto/agent.proto` are included.
 
-This restores build compatibility. The legacy signing/transport helpers do not
-establish SAGE 0.10.0 protection or RFC 9421 HTTP conformance. Original capture
+The [SAGE adapter](adapters/sage/README.md) signs and verifies messages as SAGE
+0.9.0-draft.1.1 says, and accepts no older format. It does not establish SAGE
+0.10.0 protection. Original capture
 and issuer binding are available through explicit host APIs described in the
 [original capture guide](docs/original-request-capture.md). The [guarded tool host](docs/guarded-tool-host.md) adds explicit native MCP
 execution admission for pinned instances. [Clock and signing adapters](docs/guard-provider-bindings.md)
@@ -481,8 +482,9 @@ SAGE public import paths, ADK-owned configuration types and key-manager changes.
 The existing A2A adapter retains published tRPC v0.2.2; adopting the newer SAGE
 A2A fork is separate work. Generated bindings for `proto/agent.proto` are included.
 
-This restores build compatibility. The legacy signing/transport helpers do not
-establish SAGE 0.10.0 protection or RFC 9421 HTTP conformance. Original capture
+The [SAGE adapter](adapters/sage/README.md) signs and verifies messages as SAGE
+0.9.0-draft.1.1 says, and accepts no older format. It does not establish SAGE
+0.10.0 protection. Original capture
 and issuer binding are available through explicit host APIs described in the
 [original capture guide](docs/original-request-capture.md). The [guarded tool host](docs/guarded-tool-host.md) adds explicit native MCP
 execution admission for pinned instances. [Clock and signing adapters](docs/guard-provider-bindings.md)

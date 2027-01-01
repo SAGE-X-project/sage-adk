@@ -21,99 +21,44 @@
 package main
 
 import (
-	"encoding/base64"
 	"flag"
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 
 	"github.com/sage-x-project/sage-adk/adapters/sage"
+	"github.com/sage-x-project/sage/core/secret"
 )
 
+// This tool makes the signing key of a SAGE agent, stores it encrypted and
+// prints the public key, which the owner lists in the registry.
+
 func main() {
-	// Parse command-line flags
-	outputPath := flag.String("output", "./keys/agent.pem", "Output path for the private key")
-	format := flag.String("format", "pem", "Key format: pem or jwk")
-	showPublic := flag.Bool("show-public", false, "Display public key after generation")
+	dir := flag.String("dir", "./keys", "Directory of the encrypted key store")
+	agentDID := flag.String("did", "", "DID of the agent, such as did:sage:ethereum:my-agent")
 	flag.Parse()
 
-	// Create output directory if it doesn't exist
-	outputDir := filepath.Dir(*outputPath)
-	if err := os.MkdirAll(outputDir, 0700); err != nil {
-		log.Fatalf("Failed to create output directory: %v", err)
+	passphrase := secret.From([]byte(os.Getenv("SAGE_KEY_PASSPHRASE")))
+	defer passphrase.Destroy()
+	if err := generate(*dir, *agentDID, passphrase); err != nil {
+		log.Fatal(err)
 	}
+}
 
-	// Check if file already exists
-	if _, err := os.Stat(*outputPath); err == nil {
-		log.Printf("⚠️  Warning: File already exists at %s", *outputPath)
-		fmt.Print("Overwrite? (y/N): ")
-		var response string
-		fmt.Scanln(&response)
-		if response != "y" && response != "Y" {
-			log.Println("Aborted.")
-			return
-		}
-	}
-
-	// Create KeyManager
-	km := sage.NewKeyManager()
-
-	// Generate Ed25519 key pair
-	log.Println("🔑 Generating Ed25519 key pair...")
-	keyPair, err := km.Generate()
+func generate(dir, agentDID string, passphrase secret.Bytes) error {
+	keys, err := sage.NewKeyManager(dir)
 	if err != nil {
-		log.Fatalf("Failed to generate key: %v", err)
+		return err
 	}
-
-	// Save key to file
-	log.Printf("💾 Saving key to %s...", *outputPath)
-	if *format == "jwk" {
-		err = km.SaveToFileWithFormat(keyPair, *outputPath, "jwk")
-	} else {
-		err = km.SaveToFile(keyPair, *outputPath)
-	}
-
+	public, err := keys.Generate(agentDID, passphrase)
 	if err != nil {
-		log.Fatalf("Failed to save key: %v", err)
+		return err
 	}
-
-	// Set restrictive permissions
-	if err := os.Chmod(*outputPath, 0600); err != nil {
-		log.Printf("⚠️  Warning: Failed to set restrictive permissions: %v", err)
-	}
-
-	log.Println("✅ Key generated successfully!")
-	log.Printf("📁 Location: %s", *outputPath)
-	log.Printf("🔒 Format: %s", *format)
-	log.Printf("🛡️  Permissions: 0600 (read/write owner only)")
-
-	// Show public key if requested
-	if *showPublic {
-		publicKey, err := km.ExtractEd25519PublicKey(keyPair)
-		if err != nil {
-			log.Printf("❌ Failed to extract public key: %v", err)
-			return
-		}
-
-		log.Println("\n📋 Public Key (base64):")
-		fmt.Println(base64.StdEncoding.EncodeToString(publicKey))
-
-		log.Println("\n📋 Public Key (hex):")
-		fmt.Printf("%x\n", publicKey)
-	}
-
-	// Display security warning
-	log.Println("\n⚠️  SECURITY WARNING:")
-	log.Println("   - Never commit this key to version control")
-	log.Println("   - Store securely (consider hardware wallet for production)")
-	log.Println("   - Back up in secure location")
-	log.Println("   - Use different keys for dev/staging/prod")
-
-	// Display next steps
-	log.Println("\n📝 Next Steps:")
-	log.Println("   1. Register your agent's DID on the blockchain")
-	log.Println("   2. Map your public key to your DID in the SAGE contract")
-	log.Printf("   3. Set SAGE_PRIVATE_KEY_PATH=%s\n", *outputPath)
-	log.Println("   4. Start your SAGE agent")
+	fmt.Printf("agent:      %s\n", agentDID)
+	fmt.Printf("key store:  %s\n", dir)
+	fmt.Printf("public key: %x (Ed25519)\n", public.Bytes())
+	fmt.Println()
+	fmt.Println("Next: register the DID with this public key. Without the passphrase")
+	fmt.Println("nobody can open the key, and there is no way to recover it.")
+	return nil
 }
