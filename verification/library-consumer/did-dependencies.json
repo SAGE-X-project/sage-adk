@@ -1,17 +1,17 @@
 {
   "github.com/sage-x-project/sage": {
-    "Version": "v1.5.3-0.20261018185120-26baeb0b67ed",
-    "Sum": "h1:rhpclsqCjPecuHkUM3KYLTeg4fds6Aub9LGw3oWxjMw=",
-    "GoModSum": "h1:gVxxsTLKs1SVc/BFU9iAKhUvMidQ6qZr44y3JF3fLCU="
+    "Version": "v1.5.3-0.20270101003956-3a65bad378c6",
+    "Sum": "h1:15LHQsqdoRvln1WHc0pHSAH2EdO48K9jac0aLwV0rtI=",
+    "GoModSum": "h1:43a+LXlgkgYKYQaPdqthhlwRAsJxbgI5en0FgybAYgc="
   },
   "github.com/sage-x-project/did-go": {
-    "Version": "v0.0.0-20261018080828-3b7a79c1c326",
-    "Sum": "h1:Am4pVUAnGnhje6WZgO19ltbRV1NDCfvmEzQAuwHInM8=",
+    "Version": "v0.0.0-20261018163844-6cd2c9c6cbe8",
+    "Sum": "h1:OBL/JTr90rlxGdw+D/Wgi5Ob06hXv/11FBavUruGYHo=",
     "GoModSum": "h1:Xi8PmTFqnTT9F008Q4MvrZc6KFrtcrXBP/e1dH8mFaQ="
   },
   "github.com/sage-x-project/did-go/advanced/sage": {
-    "Version": "v0.0.0-20261018120945-5fac371e54db",
-    "Sum": "h1:E4eJP14M8NrrlO/jafCfGTeWq8jexrs/+dSY6HJOdlI=",
+    "Version": "v0.0.0-20261018163844-6cd2c9c6cbe8",
+    "Sum": "h1:3zJzsoTmC/28v7zqwHZh1GJBhyuf4ltehXl+x+PLcE0=",
     "GoModSum": "h1:gkcVUjeYqhRIRSD8YRErTbHy8lQ85ghzay/cs3hA7d8="
   }
 }
