@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -547,5 +548,86 @@ agent:
 	}
 	if cfg.Storage.Type != "memory" {
 		t.Errorf("Storage.Type = %s, want memory (default)", cfg.Storage.Type)
+	}
+}
+
+// TestLoadFromFile_UnknownSAGESettings: a setting that the SAGE section does not
+// have is refused, because its writer expects something that does not happen.
+func TestLoadFromFile_UnknownSAGESettings(t *testing.T) {
+	load := func(name, content string) error {
+		path := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadFromFile(path)
+		return err
+	}
+	const head = "agent:\n  id: a\n  name: a\n  version: \"1\"\nsage:\n  network: sepolia\n"
+	for name, lines := range map[string]string{
+		"encryption_enabled": "  encryption_enabled: true\n",
+		"security":           "  security:\n    handshake_enabled: true\n",
+		"blockchain":         "  blockchain: {}\n",
+		"session":            "  session:\n",
+		"rpc_endpiont":       "  rpc_endpiont: https://node.example\n",
+		"DID":                "  DID: did:sage:ethereum:a\n",
+	} {
+		if err := load("c.yaml", head+lines); err == nil || !strings.Contains(err.Error(), "sage."+name) || !strings.Contains(err.Error(), "TLS") {
+			t.Errorf("YAML with %s: %v", name, err)
+		}
+	}
+	if err := load("c.yaml", head+"  rpc_endpoints: [https://node.example]\n  max_messages_per_peer: 5000\n"); err != nil {
+		t.Errorf("YAML with known settings: %v", err)
+	}
+	if err := load("c.json", `{"Agent":{"ID":"a","Name":"a","Version":"1"},"SAGE":{"DID":"did:sage:ethereum:a","Security":{"encryption_enabled":true}}}`); err == nil || !strings.Contains(err.Error(), "sage.Security") || strings.Contains(err.Error(), "sage.DID") {
+		t.Errorf("JSON: %v", err)
+	}
+	if err := load("c.json", `{"Agent":{"ID":"a","Name":"a","Version":"1"},"sage":{"DID":"did:sage:ethereum:a"}}`); err != nil {
+		t.Errorf("JSON with known settings: %v", err)
+	}
+}
+
+func TestLoadEnv_SAGESettings(t *testing.T) {
+	t.Setenv("SAGE_ADK_SAGE_MAX_MESSAGES_PER_PEER", "5000")
+	cfg := DefaultConfig()
+	if err := cfg.LoadEnv(); err != nil || cfg.SAGE.MaxMessagesPerPeer != 5000 {
+		t.Errorf("MaxMessagesPerPeer %d, %v", cfg.SAGE.MaxMessagesPerPeer, err)
+	}
+	t.Setenv("SAGE_ADK_SAGE_MAX_MESSAGES_PER_PEER", "many")
+	if err := DefaultConfig().LoadEnv(); err == nil {
+		t.Error("a number that is none accepted")
+	}
+	t.Setenv("SAGE_ADK_SAGE_MAX_MESSAGES_PER_PEER", "")
+
+	for _, name := range []string{"SAGE_ENCRYPTION_ENABLED", "SAGE_HANDSHAKE_ENABLED", "SAGE_SIGNATURE_REQUIRED"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "true")
+			if err := DefaultConfig().LoadEnv(); err != nil {
+				t.Errorf("without SAGE: %v", err)
+			}
+			t.Setenv("SAGE_ADK_SAGE_ENABLED", "true")
+			if err := DefaultConfig().LoadEnv(); err == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("with SAGE: %v", err)
+			}
+		})
+	}
+}
+
+// TestExampleConfig: the example is a file that the loader takes.
+func TestExampleConfig(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "config.yaml.example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SAGE_ADK_LLM_API_KEY", "key")
+	cfg, err := LoadFromFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SAGE.Network != "sepolia" || len(cfg.SAGE.RPCEndpoints) == 0 {
+		t.Errorf("SAGE: %+v", cfg.SAGE)
 	}
 }

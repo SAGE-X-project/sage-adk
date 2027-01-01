@@ -61,70 +61,45 @@ a2a:
     idle_connections: 5
 
 # SAGE Security Configuration
+#
+# SAGE signs every message and refuses repeated ones; no setting turns that off.
+# It does not encrypt: whoever reads the connection reads the messages, so agents
+# talk over TLS. A setting that is not listed here is an error.
 sage:
   enabled: false
 
   # Agent DID (Decentralized Identifier)
-  # Format: did:sage:<network>:<address>
+  # Format: did:sage:ethereum:<name>. It names the chain, not the network.
   did: ""
 
-  # Blockchain Network
-  # Options: ethereum | sepolia | kaia | kairos | local
-  network: "local"
+  # Blockchain Network with the agent registry
+  # Options: ethereum | sepolia | local
+  network: "sepolia"
 
-  # Blockchain Configuration
-  blockchain:
-    # Ethereum Mainnet
-    ethereum:
-      rpc_url: "https://eth-mainnet.g.alchemy.com/v2/YOUR_API_KEY"
-      contract_address: ""
-      chain_id: 1
+  # Address of the agent registry (AgentCardRegistry) on that network
+  contract_address: ""
 
-    # Ethereum Sepolia Testnet
-    sepolia:
-      rpc_url: "https://eth-sepolia.g.alchemy.com/v2/YOUR_API_KEY"
-      contract_address: ""
-      chain_id: 11155111
+  # Nodes to read the registry from: at least two, of different operators.
+  # All of them must give the same answer.
+  rpc_endpoint: "https://node-a.example"
+  rpc_endpoints:
+    - "https://node-b.example"
 
-    # Kaia Mainnet (Cypress)
-    kaia:
-      rpc_url: "https://public-en-cypress.klaytn.net"
-      contract_address: ""
-      chain_id: 8217
+  # Only for a node that you run yourself: rpc_endpoint may be the only node.
+  # That node alone then decides which agents exist and which keys they have.
+  single_trusted_node: false
 
-    # Kaia Testnet (Kairos)
-    kairos:
-      rpc_url: "https://public-en-kairos.node.kaia.io"
-      contract_address: ""
-      chain_id: 1001
+  # Directory of the encrypted key store with the signing key of the agent.
+  # The program passes the passphrase to sage.NewAdapter; it is not a setting.
+  private_key_path: "./keys"
 
-    # Local Development (Hardhat/Ganache)
-    local:
-      rpc_url: "http://127.0.0.1:8545"
-      contract_address: "0x5FbDB2315678afecb367f032d93F642f64180aa3"
-      chain_id: 31337
+  # The record of an agent is used for this time, and for at most one minute.
+  # The cache cannot be turned off.
+  cache_enabled: true
+  cache_ttl: "1m"
 
-  # Security Features
-  security:
-    handshake_enabled: true
-    encryption_enabled: true
-    signature_required: true
-
-  # Session Configuration
-  session:
-    max_age: "1h"
-    idle_timeout: "10m"
-
-  # Nonce Cache (Replay Protection)
-  nonce:
-    cache_size: 10000
-    cache_ttl: "5m"
-
-  # DID Cache
-  cache:
-    did_cache_enabled: true
-    did_cache_ttl: "1h"
-    did_cache_size: 1000
+  # Messages of one other agent within six minutes. More are refused.
+  max_messages_per_peer: 1000
 
 # LLM Configuration
 llm:

@@ -22,6 +22,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -29,6 +32,7 @@ import (
 
 // LoadFromFile loads configuration from a file (YAML or JSON).
 // The file format is determined by the file extension (.yaml, .yml, or .json).
+// Unknown settings in the sage section are an error.
 func LoadFromFile(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -43,9 +47,15 @@ func LoadFromFile(path string) (*Config, error) {
 		if err := yaml.Unmarshal(data, cfg); err != nil {
 			return nil, fmt.Errorf("failed to parse YAML config: %w", err)
 		}
+		if err := checkSAGESettings(data, yaml.Unmarshal, func(key, known string) bool { return key == known }); err != nil {
+			return nil, err
+		}
 	case ".json":
 		if err := json.Unmarshal(data, cfg); err != nil {
 			return nil, fmt.Errorf("failed to parse JSON config: %w", err)
+		}
+		if err := checkSAGESettings(data, json.Unmarshal, strings.EqualFold); err != nil {
+			return nil, err
 		}
 	default:
 		return nil, fmt.Errorf("unsupported config file format: %s (use .yaml, .yml, or .json)", ext)
@@ -67,6 +77,47 @@ func LoadFromFile(path string) (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// noProtection says what a setting that SAGEConfig does not have may have
+// promised.
+const noProtection = "SAGE signs every message and refuses repeated ones, which no setting changes, and it encrypts nothing: confidentiality comes from TLS"
+
+// checkSAGESettings refuses a file whose sage section has a setting that
+// SAGEConfig does not have, such as one of an earlier version. The decoders would
+// drop it, and its writer would rely on something that does not happen. same says
+// whether the decoder takes a key of the file for a name in SAGEConfig.
+func checkSAGESettings(data []byte, decode func([]byte, any) error, same func(key, known string) bool) error {
+	var file map[string]any
+	if err := decode(data, &file); err != nil {
+		return fmt.Errorf("failed to read the names of the settings: %w", err)
+	}
+	var unknown []string
+	for name, value := range file {
+		section, ok := value.(map[string]any)
+		if !ok || !same(name, "sage") {
+			continue
+		}
+		for key := range section {
+			if !slices.ContainsFunc(sageSettings(), func(known string) bool { return same(key, known) }) {
+				unknown = append(unknown, "sage."+key)
+			}
+		}
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	slices.Sort(unknown)
+	return fmt.Errorf("unknown SAGE settings %s (%s)", strings.Join(unknown, ", "), noProtection)
+}
+
+// sageSettings returns the names of the settings in the sage section.
+func sageSettings() []string {
+	var names []string
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[SAGEConfig]()) {
+		names = append(names, field.Tag.Get("yaml"))
+	}
+	return names
 }
 
 // LoadEnv loads configuration from environment variables.
@@ -116,6 +167,22 @@ func (c *Config) LoadEnv() error {
 	}
 	if v := os.Getenv("SAGE_ADK_SAGE_ENABLED"); v != "" {
 		c.SAGE.Enabled = v == "true" || v == "1"
+	}
+
+	if v := os.Getenv("SAGE_ADK_SAGE_MAX_MESSAGES_PER_PEER"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return fmt.Errorf("SAGE_ADK_SAGE_MAX_MESSAGES_PER_PEER is not a number: %w", err)
+		}
+		c.SAGE.MaxMessagesPerPeer = n
+	}
+	if c.SAGE.Enabled {
+		// Names from the .env.example of earlier versions.
+		for _, name := range []string{"SAGE_HANDSHAKE_ENABLED", "SAGE_ENCRYPTION_ENABLED", "SAGE_SIGNATURE_REQUIRED"} {
+			if os.Getenv(name) != "" {
+				return fmt.Errorf("%s is not a setting: remove it (%s)", name, noProtection)
+			}
+		}
 	}
 
 	// LLM config
