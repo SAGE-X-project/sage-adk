@@ -74,7 +74,7 @@ err = server.StartTLS("cert.pem", "key.pem")
 | 값 | 기본값 | 뜻 |
 | --- | --- | --- |
 | `SAGEConfig.MaxMessagesPerPeer` | 1000 | 상대 하나에게서 6분 동안 받는 메시지 수다. 넘으면 거절한다. |
-| `ServerConfig.HandlerTimeout` | 2분 | 핸들러가 메시지 하나에 쓸 수 있는 시간이다. |
+| `ServerConfig.HandlerTimeout` | 2분 | 핸들러가 메시지 하나에 쓸 수 있는 시간이다. 하루까지 정할 수 있다. |
 | `PeerOptions.Timeout` | 2분 30초 | 보내는 쪽이 답을 기다리는 시간이다. 상대 핸들러의 시간보다 길어야 한다. |
 | `Limits.RequestsPerAddress` | 초당 20 (한꺼번에 40) | 주소 하나가 보낼 수 있는 요청 수다. |
 | `Limits.LookupsPerSecond` | 초당 10 (한꺼번에 20) | 캐시에 없는 에이전트를 레지스트리에서 찾는 횟수다. 처음 보는 에이전트의 조회는 주소 하나가 이 값의 4분의 1까지만 쓴다. |

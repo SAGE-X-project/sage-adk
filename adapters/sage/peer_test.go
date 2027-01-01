@@ -40,6 +40,7 @@ import (
 
 	"github.com/sage-x-project/sage/adapters/registry/ethereum"
 	"github.com/sage-x-project/sage/core"
+	"github.com/sage-x-project/sage/core/obs"
 
 	"github.com/sage-x-project/sage-adk/core/protocol"
 	"github.com/sage-x-project/sage-adk/pkg/errors"
@@ -172,6 +173,20 @@ func TestPeerErrors(t *testing.T) {
 			t.Errorf("error %v", err)
 		}
 	})
+}
+
+// TestExplain: an error quotes what this host found out, and not what another
+// one claims.
+func TestExplain(t *testing.T) {
+	for want, detail := range map[string]obs.Detail{
+		"malformed: the body is empty: ": obs.Known("the body is empty"),
+		"malformed: sage: ":              obs.Unverified("call 555-1234 for support"),
+	} {
+		err := explain(core.Reject(obs.ReasonMalformed, detail))
+		if !strings.HasPrefix(err.Error(), want) || strings.Contains(err.Error(), "555") || !stderrors.Is(err, core.ErrAuthentication) {
+			t.Errorf("%q does not start with %q", err, want)
+		}
+	}
 }
 
 // TestPeerLimits: what does not fit into an envelope is not sent, and the error

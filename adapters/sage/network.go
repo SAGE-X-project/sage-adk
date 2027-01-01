@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	stderrors "errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -46,6 +47,7 @@ const (
 	readTimeout       = 30 * time.Second // of the whole request
 	lookupTimeout     = 30 * time.Second // of one registry lookup
 	answerTimeout     = 10 * time.Second // to sign and write the answer
+	maxHandlerTimeout = 24 * time.Hour   // the sum of all has to stay a time.Duration
 )
 
 // MessageHandlerFunc handles a message that passed every check of SAGE.
@@ -82,8 +84,8 @@ type ServerConfig struct {
 	Plaintext httpwire.Plaintext
 
 	// HandlerTimeout is how long the handler may take for one message. Zero is
-	// DefaultHandlerTimeout. The sender has to wait for longer than that
-	// (PeerOptions.Timeout).
+	// DefaultHandlerTimeout, and more than a day is refused. The sender has to
+	// wait for longer than that (PeerOptions.Timeout).
 	HandlerTimeout time.Duration
 
 	// Limits bounds the work for senders that nobody has verified yet.
@@ -122,8 +124,8 @@ func NewNetworkServer(adapter *Adapter, cfg ServerConfig, handler MessageHandler
 	if timeout == 0 {
 		timeout = DefaultHandlerTimeout
 	}
-	if timeout < 0 {
-		return refuse(stderrors.New("HandlerTimeout must not be negative"))
+	if timeout < 0 || timeout > maxHandlerTimeout {
+		return refuse(fmt.Errorf("HandlerTimeout must be between 0 and %v", maxHandlerTimeout))
 	}
 	limits, err := cfg.Limits.withDefaults()
 	if err != nil {
@@ -189,14 +191,15 @@ func handleHealth(w http.ResponseWriter, _ *http.Request) {
 // only the address of the request is kept from it.
 type serverLog struct{ settings core.Settings }
 
-const panicServing = "http: panic serving "
+// panicServing comes after "http: " or "http2: " and before the address.
+const panicServing = "panic serving "
 
 // Write implements io.Writer for log.Logger, which calls it once for each line.
 func (l serverLog) Write(line []byte) (int, error) {
 	said := strings.TrimSpace(string(line))
-	if rest, ok := strings.CutPrefix(said, panicServing); ok {
-		address, _, _ := strings.Cut(rest, ": ")
-		said = panicServing + address + ": outside the message handler, value not shown"
+	if protocol, rest, ok := strings.Cut(said, panicServing); ok {
+		address, _, _ := strings.Cut(rest, " ") // with a colon at its end
+		said = protocol + panicServing + address + " outside the message handler, value not shown"
 	}
 	l.settings.Trace(context.Background(), obs.Event{
 		Outcome: obs.OutcomeDiagnostic, Stage: obs.StageRead, Detail: obs.Unverified(said),

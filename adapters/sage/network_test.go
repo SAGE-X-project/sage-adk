@@ -20,7 +20,9 @@ package sage
 import (
 	"context"
 	stderrors "errors"
+	"math"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +37,7 @@ import (
 // a handler that uses its whole time still gets its answer out.
 func TestServerTimeouts(t *testing.T) {
 	a := newWorld(t).agent(t, bob)
-	for set, want := range map[time.Duration]time.Duration{0: DefaultHandlerTimeout, 10 * time.Minute: 10 * time.Minute} {
+	for set, want := range map[time.Duration]time.Duration{0: DefaultHandlerTimeout, 10 * time.Minute: 10 * time.Minute, maxHandlerTimeout: maxHandlerTimeout} {
 		ns, err := NewNetworkServer(a, ServerConfig{Origin: "https://a.example", HandlerTimeout: set}, (&inbox{}).handle)
 		if err != nil {
 			t.Fatal(err)
@@ -54,6 +56,8 @@ func TestServerConfigRefused(t *testing.T) {
 	a := newWorld(t).agent(t, bob)
 	for name, c := range map[string]ServerConfig{
 		"handler timeout":  {HandlerTimeout: -1},
+		"without an end":   {HandlerTimeout: math.MaxInt64},
+		"more than a day":  {HandlerTimeout: maxHandlerTimeout + 1},
 		"lookups":          {Limits: Limits{LookupsPerSecond: -1}},
 		"at the same time": {Limits: Limits{ConcurrentLookups: -1}},
 		"no handler left":  {Middleware: func(http.Handler) http.Handler { return nil }},
@@ -110,6 +114,35 @@ func TestPanicOutsideTheHandler(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if s := logged.String(); strings.Contains(s, "1234") || !strings.Contains(s, "panic serving 127.0.0.1:") {
+		t.Errorf("log %s", s)
+	}
+}
+
+// TestPanicInHTTP2: net/http has other words for it there.
+func TestPanicInHTTP2(t *testing.T) {
+	w := newWorld(t)
+	logged := w.logged()
+	ns, err := NewNetworkServer(w.agent(t, bob), ServerConfig{Origin: "https://a.example", Middleware: func(http.Handler) http.Handler {
+		return http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { panic(r.Proto + " password 1234: goroutine 1") })
+	}}, (&inbox{}).handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := httptest.NewUnstartedServer(ns.httpServer.Handler)
+	s.Config.ErrorLog, s.EnableHTTP2 = ns.httpServer.ErrorLog, true
+	s.StartTLS()
+	defer s.Close()
+	if resp, err := s.Client().Get(s.URL); err == nil {
+		_ = resp.Body.Close()
+		t.Error("an answer after a panic")
+	}
+	for range 100 {
+		if strings.Contains(logged.String(), "panic serving") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if s := logged.String(); strings.Contains(s, "1234") || strings.Contains(s, "HTTP/") || !strings.Contains(s, "http2: panic serving 127.0.0.1:") {
 		t.Errorf("log %s", s)
 	}
 }
