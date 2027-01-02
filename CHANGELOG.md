@@ -29,8 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PeerOptions.Timeout` and `PeerOptions.RootCAs`
 
 ### Changed
-- The SAGE adapter uses the `core` and `adapters` modules of sage at `3a65bad378c6`,
-  which use did-go at `6cd2c9c6cbe8`
+- The SAGE adapter uses the `core` and `adapters` modules of sage at their first
+  release `v0.9.0-draft.1.1`. The root module of sage, which the older formats
+  need, stays at commit `3a65bad378c6`, and did-go at `6cd2c9c6cbe8`.
 - **Breaking**: the SAGE adapter speaks SAGE 0.9.0-draft.1.1 (signed envelopes and
   RFC 9421 over `POST /messages`) and refuses every message in an older format.
   Both sides of a conversation have to be updated.
